@@ -86,6 +86,16 @@ export type CustomerInvitationAuthenticationResult =
     readonly methods: ReadonlyArray<UserMfaMethod>;
   }
   | {
+    /**
+     * The account has to confirm its email first (a new password sign-up, or an account that never confirmed it):
+     * Ominity emailed a code. Show the code step (`useAuth().verifyEmailCode`), then accept the invitation.
+     */
+    readonly status: "requires-verification";
+    readonly invitation: CustomerUserInvitation;
+    readonly email: string;
+    readonly resendAvailableAt: string | null;
+  }
+  | {
     readonly status: "requires-sign-in";
     readonly invitation: CustomerUserInvitation;
   };
@@ -652,6 +662,9 @@ export function OminityCustomerAccountsProvider(props: OminityCustomerAccountsPr
     if (result.status === "mfa_required") {
       return { status: "requires-mfa", invitation, methods: result.methods };
     }
+    if (result.status === "verification_required") {
+      return { status: "requires-verification", invitation, email: result.email, resendAvailableAt: result.resendAvailableAt };
+    }
     if (result.status !== "authenticated") return { status: "requires-sign-in", invitation };
     return { status: "accepted", invitation, membership: await acceptInvitation(token) };
   }, [acceptInvitation, auth, inspectInvitation]);
@@ -663,6 +676,9 @@ export function OminityCustomerAccountsProvider(props: OminityCustomerAccountsPr
     const invitation = await inspectInvitation(token);
     requireMatchingInvitationEmail(invitation, input.email ?? "");
     const result = await auth.register(input);
+    if (result.status === "verification_required") {
+      return { status: "requires-verification", invitation, email: result.email, resendAvailableAt: result.resendAvailableAt };
+    }
     if (result.status !== "authenticated") return { status: "requires-sign-in", invitation };
     return { status: "accepted", invitation, membership: await acceptInvitation(token) };
   }, [acceptInvitation, auth, inspectInvitation]);

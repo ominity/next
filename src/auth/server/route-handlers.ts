@@ -42,6 +42,7 @@ import {
   loadNextCookiesStore,
   type OminityRequestLanguageResolver,
   parseJsonBody,
+  type MaybePromise,
   type RouteCookieStore,
 } from "../../server/route-utils.js";
 
@@ -132,9 +133,10 @@ export interface OminityAuthRouteHandlerConfig {
   readonly resolveLanguage?: OminityRequestLanguageResolver | undefined;
   /**
    * The page an emailed sign-in or signup code links to (relative to the site origin). The email and code are added
-   * as a URL fragment (`#email=…&code=…`) for the page to fill in. Defaults to `/auth/verify`.
+   * as a URL fragment (`#email=…&code=…`) for the page to fill in. Defaults to `/auth/verify`. A function is called per
+   * request with the request that sends the code, e.g. to link to the page in the visitor's language.
    */
-  readonly emailCodePath?: string | undefined;
+  readonly emailCodePath?: string | ((request: Request) => MaybePromise<string>) | undefined;
   /**
    * Whether a password sign-up verifies its email first (default `true`): Ominity emails a sign-up code and the
    * account can't sign in with its password until the code is entered (`verification_required`). Set `false` only
@@ -1316,7 +1318,7 @@ async function sendEmailCodeFor(
 
   return createOminityApiKeySdk(config, language).users.sendEmailCode({
     email,
-    redirectUrl: emailCodeUrl(config, request),
+    redirectUrl: await emailCodeUrl(config, request),
     ...(language ? { language } : {}),
     ...(ipAddress ? { ipAddress } : {}),
     ...(userAgent ? { userAgent } : {}),
@@ -1324,9 +1326,17 @@ async function sendEmailCodeFor(
 }
 
 /** Where an emailed code links to: `emailCodePath` on this site. */
-function emailCodeUrl(config: OminityAuthRouteHandlerConfig, request: Request): string {
-  const path = asNonEmptyString(config.emailCodePath) ?? "/auth/verify";
-  return `${siteOrigin(config, request)}${path.startsWith("/") ? path : `/${path}`}`;
+async function emailCodeUrl(config: OminityAuthRouteHandlerConfig, request: Request): Promise<string> {
+  const configured = typeof config.emailCodePath === "function"
+    ? await config.emailCodePath(request)
+    : config.emailCodePath;
+  const path = asNonEmptyString(configured) ?? "/auth/verify";
+  const origin = siteOrigin(config, request);
+  // Relative paths resolve from the site root; absolute and protocol-relative URLs keep their own origin.
+  const url = new URL(path, `${origin}/`);
+  // The email must link to this site, whatever the function returns.
+  if (url.origin !== new URL(origin).origin) throw new TypeError("emailCodePath must be a path on the site.");
+  return `${url.origin}${url.pathname}${url.search}`;
 }
 
 /**
@@ -1582,7 +1592,7 @@ export function createOminityAuthRegisterRouteHandler(
         password,
         ...(language ? { language } : {}),
         verifyEmail,
-        ...(verifyEmail ? { redirectUrl: emailCodeUrl(config, request) } : {}),
+        ...(verifyEmail ? { redirectUrl: await emailCodeUrl(config, request) } : {}),
         ...(ipAddress ? { ipAddress } : {}),
         ...(userAgent ? { userAgent } : {}),
       };

@@ -261,8 +261,13 @@ const result = invitation.requiresAccountCreation
 if (result.status === "requires-mfa") {
   // Complete MFA with useAuth().verifyMfa, then call accounts.acceptInvitation(token).
 }
+if (result.status === "requires-verification") {
+  // Ominity emailed result.email a code: verify it with useAuth().verifyEmailCode, then accept the invitation.
+}
 ```
 
-The result is `accepted` (with the new `membership`), `requires-mfa` (with the `methods`) or `requires-sign-in`. Both
+The result is `accepted` (with the new `membership`), `requires-mfa` (with the `methods`), `requires-verification`
+(the account has to confirm its email first, as every password sign-up does by default; with the `email` and
+`resendAvailableAt`) or `requires-sign-in`. Both
 helpers check the submitted email first and Ominity checks the signed-in user's email again on acceptance. There is no
 invitation-specific signup endpoint.

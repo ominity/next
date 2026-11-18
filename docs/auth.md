@@ -45,7 +45,9 @@ export function Providers({ children }: { children: React.ReactNode }) {
 
 `authSessionSecret` must be at least 32 characters; production refuses to start without one. Other auth options:
 `authScope`, `authCookieName`, `authCookieMaxAgeSeconds`, `channelId`, `resolveLanguage`, `loginActivityEnabled`,
-`onLoginActivityError`, `debugEnabled`, `emailCodePath` (the page emailed codes link to, default `/auth/verify`) and
+`onLoginActivityError`, `debugEnabled`, `emailCodePath` (the page emailed codes link to, default `/auth/verify`; a
+function gets the request that sends the code, e.g. to link to the page in the visitor's language, and must return a
+path on the site) and
 `verifyEmailOnRegister` (default `true`: a password sign-up verifies its email with a code before it can sign in; set
 `false` only where sign-ups can't come from bots). `auth.socialLoginSuccessPath`, `auth.socialLoginFailurePath` and
 `auth.socialLoginMfaPath` (defaults `/`, `/login` and the success path) may be functions, evaluated per request, e.g. to follow the channel's default locale. Pass

@@ -116,6 +116,20 @@ test("the verify page path is configurable and invalid emails are refused before
   assert.equal(requests.length, 1);
 });
 
+test("the verify page path can follow the request, and never leaves the site", async () => {
+  const { requests, httpClient } = api();
+  const perRequest = config(httpClient, {
+    emailCodePath: async (request) => (request.headers.get("accept-language")?.startsWith("nl") ? "/nl/auth/verifieren" : "/en/auth/verify"),
+  });
+  await createOminityAuthEmailCodeSendRouteHandler(perRequest)(post("/api/auth/email-code/send", { email: "a@example.com" }, { "accept-language": "nl-BE" }));
+  assert.equal(JSON.parse(requests[0].body).redirectUrl, `${SITE}/nl/auth/verifieren`);
+
+  const elsewhere = config(httpClient, { emailCodePath: () => "https://evil.example/verify" });
+  const refused = await createOminityAuthEmailCodeSendRouteHandler(elsewhere)(post("/api/auth/email-code/send", { email: "a@example.com" }));
+  assert.ok(refused.status >= 400);
+  assert.equal(requests.filter((request) => request.path === "/api/v1/users/email-codes").length, 1);
+});
+
 test("rate limits from Ominity come back as 429", async () => {
   const { httpClient } = api({ codeStatus: 429 });
   const response = await createOminityAuthEmailCodeSendRouteHandler(config(httpClient))(post("/api/auth/email-code/send", { email: "a@example.com" }));
