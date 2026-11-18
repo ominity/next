@@ -187,7 +187,9 @@ the `email_code` grant on the auth client (added to user password clients by def
 `mfa_required`.
 
 The link carries the code in the URL fragment, so the verify page reads it with JavaScript and should not submit on
-load: mail scanners open links. Fill the code in and let the user confirm.
+load: mail scanners open links. Fill the code in and let the user confirm. `readEmailCodeLink()` reads the fragment
+(`{ email, code }`, each `null` when missing or malformed); take the code out of the address bar afterwards with
+`history.replaceState(null, "", location.pathname + location.search)`.
 
 The wait before another code grows with each one sent (a minute, a minute, two, five, ten, then fifteen; at most ten
 an hour), and the three newest codes all work, so several devices can sign in. Show the wait in words with
@@ -253,7 +255,8 @@ useEffect(() => {
   email and per visitor IP; past that the routes answer `429` `PASSKEY_RATE_LIMITED`.
 - Closing the prompt rejects with code `PASSKEY_CANCELLED` (not stored in `error`), an email without passkeys with
   `NO_PASSKEYS`, an answer Ominity doesn't accept with `401` `INVALID_PASSKEY`, and a site that isn't one of the
-  channel's domains with `422` `PASSKEY_NOT_AVAILABLE`.
+  channel's domains with `422` `PASSKEY_NOT_AVAILABLE`. `passkeyErrorCode(error)` gives these (and the ones from
+  `usePasskeys`) one spelling, see [Passkey errors](#passkey-errors).
 - A passkey with user verification is already two factors: the sign-in never answers `mfa_required`.
 - Requirements in Ominity: the `passkey` grant on the auth client (added to user password clients by default), and the
   site's origin among the channel's domains.
@@ -265,8 +268,27 @@ const { passkeys, addPasskey, renamePasskey, removePasskey, pending, error } = u
 await addPasskey("MacBook"); // the name is optional; it defaults to the provider (iCloud Keychain, …)
 ```
 
-Adding needs a recent sign-in: after ten minutes `addPasskey` rejects with code `passkey.reauthentication_required`,
-so ask the user to sign in again first. `isPasskeySupported()` tells whether the browser can use passkeys at all.
+Adding needs a recent sign-in: after ten minutes `addPasskey` rejects with code `passkey.reauthentication_required`
+(`passkeyErrorCode` → `PASSKEY_REAUTHENTICATION_REQUIRED`), so ask the user to sign in again first.
+`isPasskeySupported()` tells whether the browser can use passkeys at all.
+
+### Passkey errors
+
+`passkeyErrorCode(error)` maps what `signInWithPasskey`, `checkPasskeys` and `usePasskeys` reject with to one code:
+
+| Code | Meaning |
+| --- | --- |
+| `PASSKEY_CANCELLED` | The user closed the prompt, it timed out, or there was nothing to pick. Show nothing. |
+| `NO_PASSKEYS` | Email-first sign-in: no passkey for this email here. Offer an emailed code. |
+| `INVALID_PASSKEY` | Ominity turned the passkey down. |
+| `PASSKEY_ALREADY_ADDED` | Adding: this device already holds a passkey for the user. |
+| `PASSKEY_REAUTHENTICATION_REQUIRED` | Adding needs a sign-in from the last ten minutes. |
+| `PASSKEY_NOT_AVAILABLE` | The page's origin isn't one of the channel's domains, or the auth client lacks the `passkey` grant. |
+| `PASSKEY_RATE_LIMITED` | Too many attempts; `error.retryAfter` is the wait in seconds when Ominity sends it. |
+| `PASSKEY_FAILED` | Anything else. |
+
+Removing a passkey in Ominity doesn't delete it from the user's password manager, which will keep offering it (and
+the sign-in answers `INVALID_PASSKEY`); say so when confirming a removal.
 
 ## Password reset
 
@@ -296,6 +318,36 @@ failure path with `socialLogin=error` and `socialError` (`SOCIAL_ACCOUNT_NOT_LIN
 `SOCIAL_LOGIN_USER_UNAVAILABLE` or `SOCIAL_LOGIN_FAILED`). Only provider accounts already linked to an Ominity user
 can sign in; they are never matched to a user by email. The API key is used only on the server to issue the linked
 user's token.
+
+To keep these parameters out of the address bar, call `handleOminitySocialLoginRedirect` first in `proxy.ts`
+(`middleware.ts` before Next 16). It redirects to the same URL without them, carries an error code to the login page
+in a one-minute HttpOnly cookie, and hands it to that page once as `?socialError=` through a rewrite:
+
+```ts
+import { NextResponse, type NextRequest } from "next/server";
+import { handleOminitySocialLoginRedirect } from "@ominity/next/auth/proxy";
+
+export function proxy(request: NextRequest) {
+  const social = handleOminitySocialLoginRedirect(request, { loginPath: "/auth/login" });
+  if (social) return social;
+  // … the rest of your proxy
+  return NextResponse.next();
+}
+
+// Include the social login success, MFA and failure paths.
+export const config = { matcher: ["/", "/auth/login", "/auth/mfa", "/account/:path*"] };
+```
+
+To render the provider buttons with the page instead of after a client fetch, load them on the server:
+
+```ts
+import { unstable_cache } from "next/cache";
+import { listOminitySocialProviders } from "@ominity/next/auth/server";
+
+// Throws when Ominity can't be reached, so a failure isn't cached.
+const loadProviders = unstable_cache(() => listOminitySocialProviders(authConfig), ["social-providers"], { revalidate: 300 });
+export const getSocialProviders = () => loadProviders().catch(() => []);
+```
 
 ## `useUser`
 
@@ -367,6 +419,41 @@ Successful password, registration and linked social sign-ins are recorded automa
 agent of the request. Token refreshes and session restores are not. A failed recording never fails the sign-in; pass
 `onLoginActivityError` to report it, or `loginActivityEnabled: false` to turn recording off.
 
+## Redirects after sign-in
+
+`safeReturnTo(value, fallback = "/")` turns a `returnTo` query value into a path on this site, or `fallback` for
+anything that could leave it (`https://…`, `//evil.example`, `/\evil.example`, paths with tabs or newlines). Use it
+for every redirect that comes from the URL. `pathWithReturnTo("/auth/login", returnTo)` builds the login link that
+brings the user back (`/auth/login?returnTo=%2Faccount`; nothing is added for `/` or an unsafe value). Both are
+exported from `@ominity/next/auth` and `@ominity/next/react`.
+
+Keep signed-in users off the sign-in, signup, code and MFA pages with `redirectIfOminitySignedIn` in those pages'
+server components:
+
+```tsx
+import { redirectIfOminitySignedIn } from "@ominity/next/auth/server";
+
+export default async function LoginPage({ searchParams }: { searchParams: Promise<{ returnTo?: string }> }) {
+  await redirectIfOminitySignedIn(authConfig, { returnTo: (await searchParams).returnTo, home: "/account" });
+  return <LoginForm />;
+}
+```
+
+It reads the decrypted session, so an expired cookie still shows the page; a sign-in waiting for its second factor
+doesn't count, so the MFA page stays reachable. A `returnTo` under `/auth/` (`authPathPrefix`) goes `home` instead.
+
+## Retries
+
+The SDK retries server errors and dropped connections for up to 7.5 seconds. Calls that must reach Ominity at most
+once don't: checking or sending an MFA code, checking a recovery code, turning a method on or off, new recovery codes,
+sending an email code, adding a passkey, and every token grant except `refresh_token`. A retried check would count as
+another wrong code against Ominity's limit, and a retried send would email another code. Pass `OMINITY_NO_RETRIES`
+(from `@ominity/next/sdk`) as the request options for your own calls of that kind:
+
+```ts
+await sdk.users.mfaMethods.validate({ id, method, code }, OMINITY_NO_RETRIES);
+```
+
 ## Server-side helpers
 
 For custom server flows, `@ominity/next/auth` keeps the lower-level pieces:
@@ -376,7 +463,8 @@ For custom server flows, `@ominity/next/auth` keeps the lower-level pieces:
   `getUserLogin`), OAuth accounts, user customers and password reset;
 - `createAuthSession`, `sealAuthSession`, `unsealAuthSession` and `isAuthSessionExpired` for signed sessions;
 - `readOminityAuthSession` and `createOminityUserAccessSdk` to call the API as the signed-in user from your own
-  route handlers.
+  route handlers;
+- `listOminitySocialProviders` and `redirectIfOminitySignedIn` for server components (in `@ominity/next/auth/server`).
 
 `@ominity/next/auth/server` exports each auth route factory separately
 (`createOminityAuthLoginRouteHandler`, `createOminityAuthSocialRouteHandlers`, …) for projects that want their own

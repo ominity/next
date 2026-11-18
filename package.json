@@ -1,6 +1,6 @@
 {
   "name": "@ominity/next",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Headless Next.js integration layer for Ominity applications and storefronts.",
   "homepage": "https://github.com/ominity/next#readme",
   "bugs": {
@@ -81,6 +81,10 @@
     "./auth/server": {
       "types": "./dist/auth/server/index.d.ts",
       "default": "./dist/auth/server/index.js"
+    },
+    "./auth/proxy": {
+      "types": "./dist/next/auth-proxy.d.ts",
+      "default": "./dist/next/auth-proxy.js"
     },
     "./customer-accounts": {
       "types": "./dist/customer-accounts/index.d.ts",

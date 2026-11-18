@@ -8,6 +8,7 @@ import type { UserUpdateInput } from "@ominity/api-typescript/models/operations"
 import { useCallback, useState } from "react";
 
 import type { OminityActionError } from "../actions/client.js";
+import { OMINITY_NO_RETRIES } from "../sdk/no-retries.js";
 import { toOminitySdkError } from "../sdk/errors.js";
 import {
   useOminitySdk,
@@ -81,10 +82,10 @@ export function useUser() {
      * `details.secret`; `sms` needs `phone` in E.164 format. Email and SMS codes are sent with `sendMfaCode`.
      */
     enableMfa: (method: string, options: { readonly phone?: string } = {}): Promise<UserMfaMethod> => withMfaRefresh((id) =>
-      sdk.users.mfaMethods.enable({ id, method, ...(options.phone ? { phone: options.phone } : {}) })),
+      sdk.users.mfaMethods.enable({ id, method, ...(options.phone ? { phone: options.phone } : {}) }, OMINITY_NO_RETRIES)),
     /** Confirms an enabled method with a code from it. */
     confirmMfa: (method: string, code: string): Promise<boolean> => withMfaRefresh(async (id) => {
-      const result = await sdk.users.mfaMethods.validate({ id, method, code });
+      const result = await sdk.users.mfaMethods.validate({ id, method, code }, OMINITY_NO_RETRIES);
       if (result.success) await auth.refresh();
       return result.success;
     }),
@@ -94,11 +95,11 @@ export function useUser() {
      * can be removed.
      */
     disableMfa: (method: string, proof?: OminityMfaMethodProof): Promise<void> => withMfaRefresh(async (id) => {
-      await sdk.users.mfaMethods.disable({ id, method, ...proof });
+      await sdk.users.mfaMethods.disable({ id, method, ...proof }, OMINITY_NO_RETRIES);
       await auth.refresh();
     }),
     sendMfaCode: (method: string): Promise<void> => run(async (id) => {
-      await sdk.users.mfaMethods.send({ id, method });
+      await sdk.users.mfaMethods.send({ id, method }, OMINITY_NO_RETRIES);
     }),
     recoveryCodes: (): Promise<ReadonlyArray<UserRecoveryCode>> => run(async (id) => (await sdk.users.recoveryCodes.list({ id })).items),
     /**
@@ -106,7 +107,7 @@ export function useUser() {
      * proof: `method` and a current `code` of that enabled method, or an unused `recoveryCode`.
      */
     regenerateRecoveryCodes: (proof?: OminityMfaProof): Promise<ReadonlyArray<UserRecoveryCode>> => run(async (id) =>
-      (await sdk.users.recoveryCodes.regenerate({ id, confirm: true, ...proof })).items),
+      (await sdk.users.recoveryCodes.regenerate({ id, confirm: true, ...proof }, OMINITY_NO_RETRIES)).items),
     refreshMfa: mfa.refresh,
   };
 }

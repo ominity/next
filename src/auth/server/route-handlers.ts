@@ -31,6 +31,8 @@ import {
   type AuthSessionCookieOptions,
 } from "../../next/auth.js";
 import { resolveRequestClientIp } from "../../server/client-ip.js";
+import { OMINITY_NO_RETRIES } from "../../sdk/no-retries.js";
+import { safeReturnTo } from "../return-to.js";
 import {
   asNonEmptyString,
   asObjectRecord,
@@ -511,6 +513,43 @@ export async function readOminityAuthSession(
   return session.mfaPending && !options.allowPendingMfa ? null : session;
 }
 
+/**
+ * For the sign-in, signup, code entry and MFA pages (server components): a visitor who is already signed in goes to
+ * `returnTo` — when it is a safe path on this site outside `authPathPrefix` — else `home`. Uses the decrypted session,
+ * not the cookie's presence, so an expired cookie still shows the page instead of bouncing between it and a protected
+ * layout; a sign-in waiting for its second factor doesn't count, so the MFA page stays reachable mid-login.
+ */
+export async function redirectIfOminitySignedIn(
+  config: OminityAuthRouteHandlerConfig,
+  options: {
+    readonly returnTo?: string | null | undefined;
+    /** Default `/`. */
+    readonly home?: string | undefined;
+    /** Return paths under this prefix go `home` instead (they are the auth pages themselves). Default `/auth/`. */
+    readonly authPathPrefix?: string | undefined;
+  } = {},
+): Promise<void> {
+  if (!(await readOminityAuthSession(config))) return;
+
+  const home = options.home ?? "/";
+  const target = safeReturnTo(options.returnTo, home);
+  const { redirect } = await import("next/navigation");
+  redirect(target.startsWith(options.authPathPrefix ?? "/auth/") ? home : target);
+}
+
+/**
+ * The channel's enabled social sign-in providers (Settings → Social providers in Ominity), read on the server with the
+ * API key, so sign-in pages can render them in the first paint instead of after a client fetch. Throws when Ominity
+ * can't be reached; wrap it in your own cache (`unstable_cache`, `"use cache"`) and fall back to `[]`.
+ */
+export async function listOminitySocialProviders(
+  config: OminityAuthRouteHandlerConfig,
+  options: { readonly language?: string | undefined } = {},
+): Promise<ReadonlyArray<OminityAuthPublicSocialProvider>> {
+  const result = await createOminityApiKeySdk(config, options.language).settings.socialProviders.list();
+  return result.items.filter((provider) => provider.isEnabled).map(toPublicSocialProvider);
+}
+
 async function loadUserFromAccessToken(
   config: OminityAuthRouteHandlerConfig,
   accessToken: string,
@@ -863,13 +902,7 @@ export function createOminityAuthSocialRouteHandlers(
       if (segments.length === 0) {
         try {
           const language = await getLanguage(request);
-          const result = await createOminityApiKeySdk(
-            config,
-            language,
-          ).settings.socialProviders.list();
-          const items = result.items
-            .filter((provider) => provider.isEnabled)
-            .map(toPublicSocialProvider);
+          const items = await listOminitySocialProviders(config, { language });
           return Response.json({ items, count: items.length }, {
             headers: { "Cache-Control": "no-store" },
           });
@@ -1287,7 +1320,7 @@ async function sendEmailCodeFor(
     ...(language ? { language } : {}),
     ...(ipAddress ? { ipAddress } : {}),
     ...(userAgent ? { userAgent } : {}),
-  });
+  }, OMINITY_NO_RETRIES); // A retry would email another code.
 }
 
 /** Where an emailed code links to: `emailCodePath` on this site. */

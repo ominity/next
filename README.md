@@ -254,6 +254,12 @@ Passkeys sign users in without a password, on the channel's own domains: `checkP
 email has one here, `signInWithPasskey({ email })` opens the browser's prompt, and `usePasskeys()` adds and removes
 them on the account page. See [Passkeys](docs/auth.md#passkeys).
 
+For the auth pages themselves: `safeReturnTo` keeps `returnTo` redirects on the site, `redirectIfOminitySignedIn`
+sends signed-in visitors away from sign-in pages, `listOminitySocialProviders` loads the social buttons on the server,
+`readEmailCodeLink` reads the emailed code link, `passkeyErrorCode` names passkey failures, and
+`handleOminitySocialLoginRedirect` (`@ominity/next/auth/proxy`) keeps social login results out of the address bar.
+Code checks, code sends and one-time grants are never retried, so a retry can't count as another wrong code.
+
 For custom server flows, `@ominity/next/auth` keeps `createAuthClient` (OAuth2 grants, MFA, recovery codes, login
 activity, password reset), the signed-session helpers and `createOminityUserAccessSdk`; `@ominity/next/auth/server`
 exports each auth route factory separately. See [`docs/auth.md`](docs/auth.md).
@@ -698,7 +704,8 @@ For Laravel Debugbar-style request history, pass a request context to
 - `@ominity/next/commerce` – pricing, routing and money helpers, commerce events
 - `@ominity/next/commerce/server` – `createOminityCommerceRouteHandlers`
 - `@ominity/next/auth` – SDK-backed OAuth2, MFA, recovery code, password reset, and signed sessions
-- `@ominity/next/auth/server` – secure App Router auth route handlers
+- `@ominity/next/auth/server` – secure App Router auth route handlers, `redirectIfOminitySignedIn`, `listOminitySocialProviders`
+- `@ominity/next/auth/proxy` – `handleOminitySocialLoginRedirect` for `proxy.ts`
 - `@ominity/next/customer-accounts` – browser client, SDK model exports, and customer permission helpers
 - `@ominity/next/customer-accounts/server` – secure account/team App Router route handlers
 - `@ominity/next/customer-accounts/react` – account switching, team, permission, and invitation state/actions

@@ -2,6 +2,7 @@ import { Ominity } from "@ominity/api-typescript";
 import type { RequestOptions } from "@ominity/api-typescript/lib/sdks.js";
 
 import { AuthClientError } from "../cms/errors.js";
+import { withoutRetries } from "../sdk/no-retries.js";
 import { createAuthDebugLogger } from "./debug.js";
 import {
   ensureNonEmptyString,
@@ -138,9 +139,13 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       debug.emit("debug", "Issuing OAuth2 token", { grantType: input.grantType });
 
       try {
+        // A grant with a one-time code, passkey or password must reach Ominity once; refreshing may retry.
+        const requestOptions = input.grantType === "refresh_token"
+          ? input.requestOptions
+          : withoutRetries(input.requestOptions);
         const payload = await sdk.oauth2.issueToken(
           toOAuthIssueRequest(input),
-          oauth2RequestOptions(options.sdk.serverURL, input.requestOptions),
+          oauth2RequestOptions(options.sdk.serverURL, requestOptions),
         );
         return normalizeOAuthTokenResponse(payload);
       } catch (error) {
@@ -287,7 +292,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       try {
         const payload = await sdk.users.mfaMethods.enable(
           { id: userId, method },
-          input.requestOptions,
+          withoutRetries(input.requestOptions),
         );
         return normalizeMfaMethod(payload);
       } catch (error) {
@@ -311,7 +316,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
             ...(typeof input.code === "string" ? { code: input.code } : {}),
             ...(typeof input.recoveryCode === "string" ? { recoveryCode: input.recoveryCode } : {}),
           },
-          input.requestOptions,
+          withoutRetries(input.requestOptions),
         );
         return normalizeStatusResult(payload);
       } catch (error) {
@@ -330,7 +335,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       try {
         const payload = await sdk.users.mfaMethods.send(
           { id: userId, method },
-          input.requestOptions,
+          withoutRetries(input.requestOptions),
         );
         return normalizeStatusResult(payload);
       } catch (error) {
@@ -350,7 +355,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       try {
         const payload = await sdk.users.mfaMethods.validate(
           { id: userId, method, code },
-          input.requestOptions,
+          withoutRetries(input.requestOptions),
         );
         return normalizeStatusResult(payload);
       } catch (error) {
@@ -395,7 +400,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
           ...(typeof input.method === "string" ? { method: input.method } : {}),
           ...(typeof input.code === "string" ? { code: input.code } : {}),
           ...(typeof input.recoveryCode === "string" ? { recoveryCode: input.recoveryCode } : {}),
-        }, input.requestOptions);
+        }, withoutRetries(input.requestOptions));
         return normalizeRecoveryCodeList(payload);
       } catch (error) {
         rethrowAuthClientError("Failed to regenerate user recovery codes.", error, {
@@ -412,7 +417,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       try {
         const payload = await sdk.users.recoveryCodes.validate(
           { id: userId, code },
-          input.requestOptions,
+          withoutRetries(input.requestOptions),
         );
         return normalizeStatusResult(payload);
       } catch (error) {

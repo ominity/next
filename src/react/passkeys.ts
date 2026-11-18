@@ -4,6 +4,7 @@ import type { UserPasskey } from "@ominity/api-typescript/models/identity/user-p
 import { useCallback, useState } from "react";
 
 import type { OminityActionError } from "../actions/client.js";
+import { OMINITY_NO_RETRIES } from "../sdk/no-retries.js";
 import { toOminitySdkError } from "../sdk/errors.js";
 import { useOminitySdk, useOminitySdkQuery } from "../sdk/react.js";
 import { useAuth } from "./auth.js";
@@ -65,7 +66,7 @@ export function usePasskeys() {
         challengeId: challenge.challengeId,
         credential,
         ...(name && name.trim() !== "" ? { name: name.trim() } : {}),
-      });
+      }, OMINITY_NO_RETRIES); // The challenge is used up by the first attempt.
     }),
     renamePasskey: (passkeyId: number, name: string): Promise<UserPasskey> => run((id) =>
       sdk.users.passkeys.update({ userId: id, id: passkeyId, name })),

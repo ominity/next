@@ -28,6 +28,13 @@ export class OminityActionError extends Error {
       : undefined;
   }
 
+  /** Seconds Ominity asks to wait before trying again (`details.retryAfter`, from a 429's `Retry-After`), if it says. */
+  get retryAfter(): number | undefined {
+    if (typeof this.details !== "object" || this.details === null) return undefined;
+    const seconds = (this.details as { readonly retryAfter?: unknown }).retryAfter;
+    return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : undefined;
+  }
+
   get isAuthenticationError(): boolean {
     return this.status === 401;
   }
