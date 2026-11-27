@@ -429,7 +429,7 @@ export function createOminityCustomerAccountsRouteHandlers(
             ...((id || role || email) ? {
               filter: {
                 ...(id ? { id } : {}),
-                ...(role ? { role } : {}),
+                ...(role ? { roleId: role } : {}),
                 ...(email ? { email } : {}),
               },
             } : {}),
