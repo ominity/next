@@ -214,7 +214,7 @@ hooks, via the `/api/ominity` gateway. API keys never reach the browser.
 | Hook | |
 | --- | --- |
 | `useAuth` | Sign-in, registration, MFA challenge, password reset, social sign-in ([`docs/auth.md`](docs/auth.md)) |
-| `useUser`, `useLoginActivity` | The user's profile, MFA methods, recovery codes and sign-in history |
+| `useUser`, `useLoginActivity` | The user's profile, phone number and its verification, MFA methods, recovery codes and sign-in history |
 | `useCustomer`, `usePermission`, `<Can>` | The active customer account and permission checks ([`docs/customer-accounts.md`](docs/customer-accounts.md)) |
 | `useCart`, `useWishlist`, `useCheckout` | Cart, promotion codes, wishlist, checkout and payment ([`docs/commerce.md`](docs/commerce.md)) |
 | `useOrders`, `useInvoices`, `useSubscriptions`, `useSubscription`, `useAddresses` | The active account's resources |

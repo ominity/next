@@ -358,7 +358,10 @@ The signed-in user's own settings, through the SDK with the user's session (`use
 | Member | |
 | --- | --- |
 | `user`, `ready`, `pending`, `error` | As in `useAuth`, plus shared state for these actions |
-| `update(body)` | `UserUpdateInput` (profile fields or password); returns the updated `User` |
+| `update(body)` | `UserUpdateInput` (profile fields, `phone` or password); returns the updated `User`. `phone` is international (`+32470123456`, `null` removes it); a changed number is unverified |
+| `phoneVerified` | Whether `user.phone` is verified (`user.phoneVerifiedAt`) |
+| `sendPhoneCode()` | Texts a 6-digit code to the user's phone number; resolves to `{ expiresAt }` (10 minutes). 422 when there is no number, it is verified, texts can't be sent or a code was sent too recently |
+| `verifyPhone(code)` | Confirms the code; resolves to the updated `User` with `phoneVerifiedAt` set (422 for a wrong or expired code) |
 | `mfaMethods`, `mfaLoading`, `refreshMfa()` | The user's `UserMfaMethod`s |
 | `mfaMethods` | The methods the channel offers, each with `isEnabled` for this user; empty when none are offered |
 | `enableMfa(method, { phone })` | Starts enabling an offered method. `authenticator` returns `details.qrCode` (image), `details.uri` (`otpauth://`) and `details.secret`; `sms` needs `phone` (E.164). Send email and SMS codes with `sendMfaCode` |

@@ -25,8 +25,8 @@ export type OminityMfaMethodProof = { readonly code: string } | { readonly recov
 export type OminityMfaProof = { readonly method: string; readonly code: string } | { readonly recoveryCode: string };
 
 /**
- * The signed-in user's own settings: profile and password, MFA methods and recovery codes. Everything goes through
- * the SDK with the user's session.
+ * The signed-in user's own settings: profile and password, phone number, MFA methods and recovery codes. Everything
+ * goes through the SDK with the user's session.
  */
 export function useUser() {
   const auth = useAuth();
@@ -65,9 +65,26 @@ export function useUser() {
     ready: auth.ready,
     pending: pending > 0,
     error,
-    /** Changes profile fields or the password. */
+    /**
+     * Changes profile fields or the password. `phone` takes an international number (`+32470123456`; `null` removes
+     * it); a changed number is unverified until `verifyPhone()`.
+     */
     update: (body: UserUpdateInput): Promise<User> => run(async (id) => {
       const user = await sdk.users.update({ id, body });
+      auth.setUser(user);
+      return user;
+    }),
+    /** Whether the user's phone number is verified (`user.phoneVerifiedAt`). */
+    phoneVerified: Boolean(auth.user?.phone && auth.user?.phoneVerifiedAt),
+    /**
+     * Texts a 6-digit code to the user's phone number, valid until `expiresAt` (10 minutes). Fails with 422 when there
+     * is no number, it is already verified, texts can't be sent or a code was sent too recently.
+     */
+    sendPhoneCode: (): Promise<{ readonly expiresAt: string }> => run(async (id) =>
+      sdk.users.phone.sendVerification({ id }, OMINITY_NO_RETRIES)),
+    /** Confirms the texted code: the phone number is verified and the signed-in user is updated. */
+    verifyPhone: (code: string): Promise<User> => run(async (id) => {
+      const user = await sdk.users.phone.verify({ id, code }, OMINITY_NO_RETRIES);
       auth.setUser(user);
       return user;
     }),
