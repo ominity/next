@@ -1,31 +1,25 @@
 "use client";
 
-import type {
-  CreateOrderPaymentRequest,
-} from "@ominity/api-typescript/models/operations";
-import type { Order, Payment, ShippingMethod } from "@ominity/api-typescript/models";
-import type { PaymentMethod } from "@ominity/api-typescript/models/settings/payment-method";
-import type { PaymentMethodIssuer } from "@ominity/api-typescript/models/settings/payment-method-issuer";
-import { useCallback, useContext, useState } from "react";
+import type { CheckoutInput, Order, Payment, PaymentIssuer, PaymentMethod, ShippingMethod } from "@ominity/api-typescript/channel";
+import { useCallback, useRef, useState } from "react";
 
 import type { OminityActionError } from "../actions/client.js";
 import { useOminityQuery } from "../actions/react.js";
 import { emitCommerceEvent } from "../commerce/events.js";
 import { commerceMoneyCurrency, commerceMoneyValue } from "../commerce/model-helpers.js";
 import { toOminitySdkError } from "../sdk/errors.js";
-import { CommerceBasePathContext, useCart, type OminityCartContextValue } from "./cart.js";
-import { jsonBody, requestRoute } from "./http.js";
+import { useOminityClients } from "../sdk/react.js";
+import { useCart, type OminityCartContextValue } from "./cart.js";
 
-export type OminityPaymentInput = Pick<
-  CreateOrderPaymentRequest["data"],
-  "type" | "paymentmethodId" | "issuerId" | "redirectUrl" | "details" | "mandateId"
->;
-
-export interface OminityPlaceOrderInput {
-  readonly notes?: string | undefined;
-  /** Extra order fields; the server only accepts the ones listed in its `checkoutFields` option. */
-  readonly fields?: Readonly<Record<string, unknown>> | undefined;
+export interface OminityPaymentInput {
+  /** One of `paymentMethods` (its `id`). */
+  readonly paymentMethodId: string;
+  readonly issuerId?: string | undefined;
+  /** Where the payment provider sends the shopper back; must be on one of the channel's domains. */
+  readonly redirectUrl: string;
 }
+
+export type OminityPlaceOrderInput = CheckoutInput;
 
 export interface UseCheckoutResult extends OminityCartContextValue {
   /** False for carts with only digital items or services: skip the shipping step. */
@@ -38,40 +32,46 @@ export interface UseCheckoutResult extends OminityCartContextValue {
   readonly checkoutPending: boolean;
   readonly checkoutError: OminityActionError | null;
   selectShippingMethod(shippingMethodId: string): Promise<void>;
-  issuers(paymentMethodId: number): Promise<ReadonlyArray<PaymentMethodIssuer>>;
-  /** Creates the order from the cart (addresses, shipping, promotion codes) and starts a new cart. */
+  issuers(paymentMethodId: string): Promise<ReadonlyArray<PaymentIssuer>>;
+  /**
+   * Places the order from the cart (`POST commerce/carts/{cart}/checkout`). A retry after a failed attempt reuses
+   * the same idempotency key, so the order is never placed twice. Starts a new cart afterwards.
+   */
   placeOrder(input?: OminityPlaceOrderInput): Promise<Order>;
-  /** Starts a payment; send the shopper to `payment.links.checkout.href` when it has one. */
+  /** Starts a payment; send the shopper to `payment._links.checkout.href` when it has one. */
   pay(orderId: number | string, input: OminityPaymentInput): Promise<Payment>;
   getOrder(orderId: number | string): Promise<Order>;
   listPayments(orderId: number | string): Promise<ReadonlyArray<Payment>>;
 }
 
+function newKey(): string {
+  return globalThis.crypto.randomUUID();
+}
+
 /**
  * Everything a checkout page needs on top of `useCart`: shipping and payment methods, placing the order and paying
- * it. Orders are only readable by the browser that placed them, or by the signed-in customer.
+ * it, all straight on the Channel API with the cart token (through the proxy when signed in). Orders stay readable
+ * by this browser through their remembered token (`ominity_orders`), and by the signed-in customer.
  */
 export function useCheckout(options: { readonly loadMethods?: boolean } = {}): UseCheckoutResult {
   const cart = useCart();
-  const base = useContext(CommerceBasePathContext);
+  const clients = useOminityClients();
   const loadMethods = options.loadMethods ?? true;
   const [order, setOrder] = useState<Order | null>(null);
   const [pending, setPending] = useState(0);
   const [error, setError] = useState<OminityActionError | null>(null);
   const shippingRequired = cart.cart?.isShippingRequired ?? true;
-  const shippingKey = `${cart.cart?.id ?? ""}|${cart.cart?.country ?? ""}|${cart.cart?.shippingAddress?.country ?? ""}|${cart.count}`;
+  const cartId = cart.cart?.id ?? null;
+  const shippingKey = `${cartId ?? ""}|${cart.cart?.country ?? ""}|${cart.cart?.shippingAddress?.country ?? ""}|${cart.count}`;
+  // One key per cart until the order is placed: a retry of a checkout that timed out cannot place a second order.
+  const checkoutKey = useRef<{ cartId: string; key: string } | null>(null);
 
   const shippingLoader = useCallback(
-    async () => (cart.cart && shippingRequired
-      ? (await requestRoute<{ items: ShippingMethod[] }>(`${base}/shipping-methods`)).items
-      : []),
+    async () => (cartId && shippingRequired ? (await cart.cartClient().commerce.carts.shippingMethods(cartId)).items : []),
     // `shippingKey` reloads the methods when the destination or the contents change.
-    [base, shippingKey, shippingRequired],
+    [cartId, shippingKey, shippingRequired],
   );
-  const paymentLoader = useCallback(
-    async () => (await requestRoute<{ items: PaymentMethod[] }>(`${base}/payment-methods`)).items,
-    [base],
-  );
+  const paymentLoader = useCallback(async () => (await clients.public.commerce.paymentMethods.list()).items, [clients.public]);
   const shipping = useOminityQuery(shippingLoader, { enabled: loadMethods && cart.ready });
   const payment = useOminityQuery(paymentLoader, { enabled: loadMethods });
 
@@ -89,8 +89,6 @@ export function useCheckout(options: { readonly loadMethods?: boolean } = {}): U
     }
   }, []);
 
-  const orderPath = (orderId: number | string) => `${base}/orders/${encodeURIComponent(String(orderId))}`;
-
   return {
     ...cart,
     shippingRequired,
@@ -101,15 +99,18 @@ export function useCheckout(options: { readonly loadMethods?: boolean } = {}): U
     checkoutPending: pending > 0,
     checkoutError: error,
     selectShippingMethod: (shippingMethodId) => cart.update({ shippingMethodId }),
-    issuers: (paymentMethodId) => run(async () => (
-      await requestRoute<{ items: PaymentMethodIssuer[] }>(`${base}/payment-methods/${paymentMethodId}/issuers`)
-    ).items),
+    issuers: (paymentMethodId) => run(async () => (await clients.public.commerce.paymentMethods.issuers(paymentMethodId)).items),
     placeOrder: (input = {}) => run(async () => {
-      const placed = (await requestRoute<{ order: Order }>(`${base}/checkout`, jsonBody({
-        fields: { ...input.fields, ...(input.notes ? { notes: input.notes } : {}) },
-      }))).order;
+      if (!cartId) throw toOminitySdkError({ message: "Your cart is empty.", status: 409, code: "no_cart" });
+      if (checkoutKey.current?.cartId !== cartId) checkoutKey.current = { cartId, key: newKey() };
+      const placed = await cart.cartClient().commerce.carts.checkout(cartId, input, {
+        idempotencyKey: checkoutKey.current.key,
+        // The same key may be retried safely.
+        retries: { maxRetries: 2 },
+      });
+      checkoutKey.current = null;
       setOrder(placed);
-      cart.replace({ cart: null, items: [] });
+      cart.completed(placed);
       const currency = commerceMoneyCurrency(placed.totalAmount);
       emitCommerceEvent("checkout_completed", {
         orderId: String(placed.id),
@@ -119,13 +120,12 @@ export function useCheckout(options: { readonly loadMethods?: boolean } = {}): U
       });
       return placed;
     }),
-    pay: (orderId, input) => run(async () => (
-      await requestRoute<{ payment: Payment }>(`${orderPath(orderId)}/payments`, {
-        ...jsonBody(input),
-        headers: { "Idempotency-Key": globalThis.crypto.randomUUID() },
-      })
-    ).payment),
-    getOrder: (orderId) => run(async () => (await requestRoute<{ order: Order }>(orderPath(orderId))).order),
-    listPayments: (orderId) => run(async () => (await requestRoute<{ items: Payment[] }>(`${orderPath(orderId)}/payments`)).items),
+    pay: (orderId, input) => run(() => cart.orderClient(orderId).commerce.orders.payments.create(orderId, {
+      paymentMethodId: input.paymentMethodId,
+      redirectUrl: input.redirectUrl,
+      ...(input.issuerId ? { issuerId: input.issuerId } : {}),
+    }, { idempotencyKey: newKey() })),
+    getOrder: (orderId) => run(() => cart.orderClient(orderId).commerce.orders.get(orderId)),
+    listPayments: (orderId) => run(async () => (await cart.orderClient(orderId).commerce.orders.payments.list(orderId)).items),
   };
 }

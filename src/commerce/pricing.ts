@@ -1,5 +1,4 @@
-import type { CurrencyAmount } from "@ominity/api-typescript/models/common/amount";
-import type { ProductOffer } from "@ominity/api-typescript/models/commerce/product-offer";
+import type { Money, ProductOffer } from "@ominity/api-typescript/channel";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -50,7 +49,7 @@ export interface ResolvePriceFromPriceMapInput {
 
 export function resolvePriceFromPriceMap(
   input: ResolvePriceFromPriceMapInput,
-): CurrencyAmount | null {
+): Money | null {
   const normalizedEntries = Object.entries(input.prices)
     .map(([currency, value]) => ({
       currency: currency.trim().toUpperCase(),
@@ -118,14 +117,21 @@ export interface ResolveCommerceProductPriceInput {
 /** Selects an amount already returned by the backend; it never calculates one. */
 export function resolveCommerceProductPrice(
   input: ResolveCommerceProductPriceInput,
-): CurrencyAmount | null {
+): Money | null {
   const offer = input.offers.find((entry) => entry.quantity === 1) ?? input.offers[0];
   if (!offer) {
     return null;
   }
 
+  const raw = offer as unknown as { readonly prices?: unknown; readonly price?: unknown };
+  const prices = asRecord(raw.prices)
+    ?? (asRecord(raw.price) && typeof asRecord(raw.price)?.currency === "string" ? { [String(asRecord(raw.price)?.currency)]: raw.price } : null);
+  if (!prices) {
+    return null;
+  }
+
   return resolvePriceFromPriceMap({
-    prices: offer.prices,
+    prices,
     ...(input.preferredCurrency ? { preferredCurrency: input.preferredCurrency } : {}),
     ...(input.allowedCurrencies ? { allowedCurrencies: input.allowedCurrencies } : {}),
   });

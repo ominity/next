@@ -1,26 +1,34 @@
 "use client";
 
-import type { Address, Invoice, Order, Subscription, SubscriptionChange } from "@ominity/api-typescript/models";
-import type { AddressInput, AddressUpdateInput } from "@ominity/api-typescript/models/operations";
+import type {
+  Address,
+  AddressInput,
+  CreateAddressInput,
+  Invoice,
+  Mandate,
+  Order,
+  Payment,
+  Subscription,
+  SubscriptionChange,
+} from "@ominity/api-typescript/channel";
 import { useCallback, useState } from "react";
 
 import type { OminityActionError } from "../actions/client.js";
 import { CUSTOMER_PERMISSIONS } from "../customer-accounts/permissions.js";
-import { useOminityCustomerAccounts } from "../customer-accounts/react.js";
-import { CustomerAccountsError } from "../customer-accounts/errors.js";
-import { toOminitySdkError } from "../sdk/errors.js";
 import {
+  useOminityCustomerAccounts,
   useOminityCustomerSdkPaginatedQuery,
   useOminityCustomerSdkQuery,
-  useOminitySdk,
-  type UseOminitySdkPaginatedQueryOptions,
-} from "../sdk/react.js";
+} from "../customer-accounts/react.js";
+import { CustomerAccountsError } from "../customer-accounts/errors.js";
+import { toOminitySdkError } from "../sdk/errors.js";
+import type { UseOminitySdkPaginatedQueryOptions } from "../sdk/react.js";
 
-export interface UseAccountListOptions extends Omit<UseOminitySdkPaginatedQueryOptions, "key"> {
+export interface UseAccountListOptions extends Omit<UseOminitySdkPaginatedQueryOptions, "key" | "client"> {
   /** API sort, e.g. `-createdAt`. */
   readonly sort?: string | undefined;
   readonly include?: string | undefined;
-  readonly filter?: Readonly<Record<string, unknown>> | undefined;
+  readonly filter?: Readonly<Record<string, string | number | boolean | null>> | undefined;
 }
 
 /** Runs account mutations with shared `pending` and `error` state. */
@@ -43,14 +51,15 @@ function useMutations() {
   return { pending: pending > 0, error, run };
 }
 
-function useActiveCustomerId(): () => number {
-  const { activeCustomerId } = useOminityCustomerAccounts();
+/** The active customer's id and its client (`Ominity-Customer`); throws without an active customer. */
+function useActiveCustomer() {
+  const { activeCustomerId, customerClient } = useOminityCustomerAccounts();
   return useCallback(() => {
-    if (activeCustomerId === null) {
-      throw new CustomerAccountsError("No customer account is active.", 409, "NO_ACTIVE_CUSTOMER");
+    if (activeCustomerId === null || !customerClient) {
+      throw new CustomerAccountsError("No customer account is active.", 409, "no_active_customer");
     }
-    return activeCustomerId;
-  }, [activeCustomerId]);
+    return { customerId: activeCustomerId, sdk: customerClient };
+  }, [activeCustomerId, customerClient]);
 }
 
 function listRequest(options: UseAccountListOptions, page: number, limit: number) {
@@ -67,103 +76,143 @@ function listKey(options: UseAccountListOptions): unknown {
   return [options.sort, options.include, options.filter];
 }
 
-/** The active customer's orders (SDK `Order`), page by page. */
+function saveFile(data: ArrayBuffer, type: string, filename: string): void {
+  const url = URL.createObjectURL(new Blob([data], { type }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+/** The active customer's orders, page by page, and cancelling an unpaid one. */
 export function useOrders(options: UseAccountListOptions = {}) {
-  const sdk = useOminitySdk();
-  const customerId = useActiveCustomerId();
+  const active = useActiveCustomer();
+  const { run, pending, error } = useMutations();
   const list = useOminityCustomerSdkPaginatedQuery<Order>(
-    (client, { customerId: id, page, limit, signal }) =>
-      client.commerce.customerOrders.list({ customerId: id, ...listRequest(options, page, limit) }, { signal }),
+    (sdk, { customerId, page, limit, signal }) => sdk.commerce.customers.orders(customerId, listRequest(options, page, limit), { signal }),
     { ...options, key: listKey(options), permission: CUSTOMER_PERMISSIONS.ordersView },
   );
   return {
     ...list,
-    get: (id: number, include?: string) =>
-      sdk.commerce.customerOrders.get({ customerId: customerId(), id, ...(include ? { include } : {}) }),
+    pending,
+    actionError: error,
+    get: (id: number | string, include?: string) => active().sdk.commerce.orders.get(id, include ? { include } : undefined),
+    /** Cancels an order that is not paid or fulfilled yet. */
+    cancel: (id: number | string): Promise<Order> => run(async () => {
+      const order = await active().sdk.commerce.orders.cancel(id);
+      await list.refresh();
+      return order;
+    }),
+    /** The payments of an order. */
+    payments: (id: number | string) => run(async () => (await active().sdk.commerce.orders.payments.list(id)).items as ReadonlyArray<Payment>),
   };
 }
 
-/** The active customer's invoices (SDK `Invoice`), with PDF downloads. */
+/** The active customer's invoices, with PDF downloads. */
 export function useInvoices(options: UseAccountListOptions = {}) {
-  const sdk = useOminitySdk();
-  const customerId = useActiveCustomerId();
+  const active = useActiveCustomer();
   const { run, pending, error } = useMutations();
   const list = useOminityCustomerSdkPaginatedQuery<Invoice>(
-    (client, { customerId: id, page, limit, signal }) =>
-      client.commerce.customerInvoices.list({ customerId: id, ...listRequest(options, page, limit) }, { signal }),
+    (sdk, { customerId, page, limit, signal }) => sdk.commerce.customers.invoices(customerId, listRequest(options, page, limit), { signal }),
     { ...options, key: listKey(options), permission: CUSTOMER_PERMISSIONS.invoicesView },
   );
-  const downloadPdf = (id: number) => run(() => sdk.commerce.customerInvoices.downloadPdf({ customerId: customerId(), id }));
+  const downloadPdf = (id: number) => run(async () => (await active().sdk.commerce.invoices.pdf(id)).data);
 
   return {
     ...list,
     pending,
     actionError: error,
-    get: (id: number) => sdk.commerce.customerInvoices.get({ customerId: customerId(), id }),
+    get: (id: number) => active().sdk.commerce.invoices.get(id),
+    /** The PDF's bytes. */
     downloadPdf,
     /** Saves the invoice PDF in the browser, named after the invoice number. */
     async download(invoice: Pick<Invoice, "id" | "number">) {
-      const bytes = await downloadPdf(invoice.id);
-      const url = URL.createObjectURL(new Blob([bytes.slice().buffer], { type: "application/pdf" }));
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `${invoice.number || `invoice-${invoice.id}`}.pdf`;
-      anchor.click();
-      setTimeout(() => URL.revokeObjectURL(url), 0);
+      saveFile(await downloadPdf(invoice.id), "application/pdf", `${invoice.number || `invoice-${invoice.id}`}.pdf`);
     },
+  };
+}
+
+/** The active customer's payments. */
+export function usePayments(options: UseAccountListOptions = {}) {
+  return useOminityCustomerSdkPaginatedQuery<Payment>(
+    (sdk, { customerId, page, limit, signal }) => sdk.commerce.customers.payments.list(customerId, listRequest(options, page, limit), { signal }),
+    { ...options, key: listKey(options), permission: CUSTOMER_PERMISSIONS.paymentsView },
+  );
+}
+
+/** The active customer's mandates (stored payment methods for recurring payments), and revoking one. */
+export function useMandates() {
+  const active = useActiveCustomer();
+  const { run, pending, error } = useMutations();
+  const list = useOminityCustomerSdkQuery(
+    async (sdk, { customerId, signal }) => (await sdk.commerce.customers.mandates.list(customerId, { limit: 100 }, { signal })).items as ReadonlyArray<Mandate>,
+    { permission: CUSTOMER_PERMISSIONS.mandatesView },
+  );
+  return {
+    mandates: list.data ?? [],
+    loading: list.loading,
+    ready: list.ready,
+    error: list.error,
+    refresh: list.refresh,
+    pending,
+    actionError: error,
+    revoke: (id: number | string): Promise<void> => run(async () => {
+      const { sdk, customerId } = active();
+      await sdk.commerce.customers.mandates.delete(customerId, id);
+      await list.refresh();
+    }),
   };
 }
 
 type Timing = "immediate" | "period_end";
 
 function useSubscriptionActions(refresh: () => Promise<unknown>) {
-  const sdk = useOminitySdk();
-  const customerId = useActiveCustomerId();
+  const active = useActiveCustomer();
   const { run, pending, error } = useMutations();
   const after = <T,>(action: () => Promise<T>) => run(async () => {
     const result = await action();
     await refresh();
     return result;
   });
-  const subscriptions = sdk.commerce.customerSubscriptions;
+  const call = <T,>(action: (sdk: ReturnType<typeof active>["sdk"], customerId: number) => Promise<T>) => {
+    const { sdk, customerId } = active();
+    return action(sdk, customerId);
+  };
 
   return {
     pending,
     actionError: error,
-    /** The plans the subscription can change to, each with its quote. */
-    transitions: (subscriptionId: number) => run(async () =>
-      (await subscriptions.listTransitions({ customerId: customerId(), subscriptionId })).items),
-    /** Prices an upgrade or downgrade; confirm the returned change with `confirmChange` before `quoteExpiresAt`. */
-    quoteChange: (subscriptionId: number, toOfferId: number, timing?: Timing): Promise<SubscriptionChange> => run(() =>
-      subscriptions.quoteChange({ customerId: customerId(), subscriptionId, data: { toOfferId, ...(timing ? { timing } : {}) } })),
-    confirmChange: (subscriptionId: number, quoteId: string): Promise<SubscriptionChange> => after(() =>
-      subscriptions.confirmChange({ customerId: customerId(), subscriptionId, data: { quoteId } })),
+    /** What the subscription can change to (products, intervals). */
+    options: (subscriptionId: number) => run(() => call((sdk, customerId) => sdk.subscriptions.options(customerId, subscriptionId))),
+    /** Prices a change (`{ productId, offerId, intervalId, seats, timing }` as the options allow); confirm it with `confirmChange`. */
+    quoteChange: (subscriptionId: number, input: Readonly<Record<string, unknown>>): Promise<SubscriptionChange> => run(() =>
+      call((sdk, customerId) => sdk.subscriptions.quoteChange(customerId, subscriptionId, { ...input }))),
+    /** Makes a quoted change (by its quote's id). */
+    confirmChange: (subscriptionId: number, quoteId: string | number): Promise<SubscriptionChange> => after(() =>
+      call((sdk, customerId) => sdk.subscriptions.change(customerId, subscriptionId, { quoteId }))),
     /** Withdraws a scheduled change, or an immediate upgrade that is not paid yet. */
-    withdrawChange: (subscriptionId: number, changeId: string): Promise<void> => after(() =>
-      subscriptions.cancelChange({ customerId: customerId(), subscriptionId, changeId })),
+    withdrawChange: (subscriptionId: number, changeId: string | number): Promise<void> => after(async () => {
+      await call((sdk, customerId) => sdk.subscriptions.cancelChange(customerId, subscriptionId, changeId));
+    }),
     /** Quotes the cancellation: its date, notice period and minimum term. */
     quoteCancellation: (subscriptionId: number, timing?: Timing): Promise<SubscriptionChange> => run(() =>
-      subscriptions.cancel({ customerId: customerId(), subscriptionId, ...(timing ? { data: { timing } } : {}) })),
-    confirmCancellation: (subscriptionId: number, quoteId: string): Promise<SubscriptionChange> => after(() =>
-      subscriptions.cancel({ customerId: customerId(), subscriptionId, data: { quoteId } })),
-    revokeCancellation: (subscriptionId: number): Promise<void> => after(() =>
-      subscriptions.revokeCancellation({ customerId: customerId(), subscriptionId })),
-    setPaused: (subscriptionId: number, paused: boolean): Promise<Subscription> => after(() =>
-      subscriptions.update({ customerId: customerId(), id: subscriptionId, data: { paused } })),
+      call((sdk, customerId) => sdk.subscriptions.quoteCancellation(customerId, subscriptionId, timing ? { timing } : {}))),
+    confirmCancellation: (subscriptionId: number, quoteId: string | number): Promise<SubscriptionChange> => after(() =>
+      call((sdk, customerId) => sdk.subscriptions.cancel(customerId, subscriptionId, { quoteId }))),
+    revokeCancellation: (subscriptionId: number): Promise<void> => after(async () => {
+      await call((sdk, customerId) => sdk.subscriptions.withdrawCancellation(customerId, subscriptionId));
+    }),
   };
 }
 
 /**
- * The active customer's subscriptions (SDK `Subscription`) with plan changes (upgrade, downgrade), cancellation
- * following the cancellation policy, and pausing. Every action follows the API's quote-then-confirm flow.
+ * The active customer's subscriptions (Subscriptions module) with changes (upgrade, downgrade, seats) and
+ * cancellation, both quote-then-confirm.
  */
 export function useSubscriptions(options: UseAccountListOptions = {}) {
   const list = useOminityCustomerSdkPaginatedQuery<Subscription>(
-    (client, { customerId, page, limit, signal }) =>
-      client.commerce.customerSubscriptions.list(
-        { customerId, ...listRequest({ include: "product,interval", ...options }, page, limit) },
-        { signal },
-      ),
+    (sdk, { customerId, page, limit, signal }) => sdk.subscriptions.list(customerId, listRequest(options, page, limit), { signal }),
     { ...options, key: listKey(options), permission: CUSTOMER_PERMISSIONS.subscriptionsView },
   );
   return { ...list, ...useSubscriptionActions(list.refresh) };
@@ -172,22 +221,18 @@ export function useSubscriptions(options: UseAccountListOptions = {}) {
 /** One subscription of the active customer, with the same actions as `useSubscriptions`. */
 export function useSubscription(subscriptionId: number, options: { readonly include?: string | undefined } = {}) {
   const query = useOminityCustomerSdkQuery<Subscription>(
-    (client, { customerId, signal }) => client.commerce.customerSubscriptions.get(
-      { customerId, id: subscriptionId, include: options.include ?? "product,interval" },
-      { signal },
-    ),
+    (sdk, { customerId, signal }) => sdk.subscriptions.get(customerId, subscriptionId, options.include ? { include: options.include } : undefined, { signal }),
     { key: [subscriptionId, options.include], permission: CUSTOMER_PERMISSIONS.subscriptionsView },
   );
   return { ...query, subscription: query.data ?? null, ...useSubscriptionActions(query.refresh) };
 }
 
-/** The active customer's address book (SDK `Address`). */
+/** The active customer's address book. */
 export function useAddresses() {
-  const sdk = useOminitySdk();
-  const customerId = useActiveCustomerId();
+  const active = useActiveCustomer();
   const { run, pending, error } = useMutations();
   const list = useOminityCustomerSdkQuery(
-    (client, { customerId: id, signal }) => client.commerce.customerAddresses.list({ customerId: id, limit: 250 }, { signal }),
+    async (sdk, { customerId, signal }) => (await sdk.commerce.customers.addresses.list(customerId, { signal })).items as ReadonlyArray<Address>,
     { permission: CUSTOMER_PERMISSIONS.addressesView },
   );
   const after = <T,>(action: () => Promise<T>) => run(async () => {
@@ -197,16 +242,24 @@ export function useAddresses() {
   });
 
   return {
-    addresses: (list.data?.items ?? []) as ReadonlyArray<Address>,
+    addresses: list.data ?? [],
     loading: list.loading,
     ready: list.ready,
     error: list.error,
     refresh: list.refresh,
     pending,
     actionError: error,
-    create: (data: AddressInput) => after(() => sdk.commerce.customerAddresses.create({ customerId: customerId(), data })),
-    update: (id: number, data: AddressUpdateInput) => after(() =>
-      sdk.commerce.customerAddresses.update({ customerId: customerId(), id, data })),
-    remove: (id: number) => after(() => sdk.commerce.customerAddresses.delete({ customerId: customerId(), id })),
+    create: (data: CreateAddressInput) => after(() => {
+      const { sdk, customerId } = active();
+      return sdk.commerce.customers.addresses.create(customerId, data);
+    }),
+    update: (id: number, data: AddressInput) => after(() => {
+      const { sdk, customerId } = active();
+      return sdk.commerce.customers.addresses.update(customerId, id, data);
+    }),
+    remove: (id: number) => after(async () => {
+      const { sdk, customerId } = active();
+      await sdk.commerce.customers.addresses.delete(customerId, id);
+    }),
   };
 }
