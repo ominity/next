@@ -1,78 +1,65 @@
-import {
-  ErrorResponse,
-  HTTPClientError,
-  OminityError,
-  SDKValidationError,
-} from "@ominity/api-typescript/models/errors";
+import { OminityApiError } from "@ominity/api-typescript/channel";
 
 import { OminityActionError } from "../actions/client.js";
 
-const STATUS_CODES: Readonly<Record<number, string>> = {
-  400: "BAD_REQUEST",
-  401: "UNAUTHENTICATED",
-  403: "FORBIDDEN",
-  404: "NOT_FOUND",
-  409: "CONFLICT",
-  410: "GONE",
-  413: "PAYLOAD_TOO_LARGE",
-  422: "VALIDATION_FAILED",
-  429: "RATE_LIMITED",
-};
-
-function statusCode(status: number): string {
-  return STATUS_CODES[status] ?? (status >= 500 ? "SERVER_ERROR" : "REQUEST_FAILED");
-}
-
-/** Seconds to wait from a 429's `Retry-After` header (Ominity also sends `retryAfter` in the body). */
-function retryAfterOf(error: OminityError): number | undefined {
-  if (error.statusCode !== 429) return undefined;
-  const seconds = Number(error.headers.get("retry-after"));
-  return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
-}
-
 /**
- * Turns anything an SDK call throws into an `OminityActionError`. `code` is the API's machine-readable reason when it
- * sends one (for example `subscription.next_period_locked`), otherwise one derived from the status; field messages are
- * available as `error.fields`.
+ * Turns anything a Channel API call (or a package route) throws into an `OminityActionError`. `code` is the API's
+ * machine code (`validation_failed`, `invalid_grant`, `subscription.next_period_locked`, …), or `connection_error`,
+ * `timeout` and `aborted` without an answer; field messages are on `error.fields`, the execution on
+ * `error.details.executionId`.
  */
 export function toOminitySdkError(error: unknown): OminityActionError {
   if (error instanceof OminityActionError) return error;
 
-  if (error instanceof ErrorResponse) {
-    return new OminityActionError(error.detail || error.title, error.status, error.code ?? statusCode(error.status), {
+  if (error instanceof OminityApiError) {
+    return new OminityActionError(error.detail || error.title || error.message, error.status, error.code, {
       title: error.title,
-      ...(error.code ? { reason: error.code } : {}),
       ...(error.fields ? { fields: error.fields } : {}),
-      ...(retryAfterOf(error) ? { retryAfter: retryAfterOf(error) } : {}),
+      ...(typeof error.retryAfter === "number" ? { retryAfter: error.retryAfter } : {}),
+      ...(error.executionId ? { executionId: error.executionId } : {}),
+      ...(error.mfa ? { mfa: { methods: error.mfa.methods } } : {}),
     });
   }
 
-  if (error instanceof SDKValidationError) {
-    return new OminityActionError(error.message, 400, "INVALID_REQUEST", { cause: error.cause });
-  }
-
-  if (error instanceof OminityError) {
-    const retryAfter = retryAfterOf(error);
-    return new OminityActionError(error.message, error.statusCode, statusCode(error.statusCode), retryAfter ? { retryAfter } : undefined);
-  }
-
-  if (error instanceof HTTPClientError) {
-    const code = error.name === "RequestTimeoutError"
-      ? "TIMEOUT"
-      : error.name === "RequestAbortedError" ? "ABORTED" : "NETWORK_ERROR";
-    return new OminityActionError(error.message, 0, code);
-  }
-
   if (typeof error === "object" && error !== null) {
-    const structured = error as { message?: unknown; status?: unknown; code?: unknown; details?: unknown };
+    const structured = error as { message?: unknown; status?: unknown; code?: unknown; details?: unknown; name?: unknown };
     if (typeof structured.message === "string" && typeof structured.status === "number" && typeof structured.code === "string") {
       return new OminityActionError(structured.message, structured.status, structured.code, structured.details);
+    }
+    if (structured.name === "AbortError") {
+      return new OminityActionError("The request was cancelled.", 0, "aborted");
     }
   }
 
   return new OminityActionError(
     error instanceof Error ? error.message : "The request could not be completed.",
     0,
-    "REQUEST_FAILED",
+    "request_failed",
   );
+}
+
+/** The JSON body a package route answers for a failure (`{ error, code, details }`), with its status. */
+export function toOminityErrorResponse(error: unknown, headers?: HeadersInit): Response {
+  const failure = toOminitySdkError(error);
+  const status = failure.status >= 400 && failure.status < 600 ? failure.status : 502;
+  const details = typeof failure.details === "object" && failure.details !== null
+    ? Object.fromEntries(Object.entries(failure.details as Record<string, unknown>).filter(([key]) => key !== "title" && key !== "mfa"))
+    : undefined;
+  const response = Response.json(
+    {
+      error: status >= 500 ? "Ominity could not be reached. Please try again." : failure.message,
+      code: failure.code,
+      ...(details && Object.keys(details).length > 0 ? { details } : {}),
+    },
+    { status, headers: { "Cache-Control": "no-store" } },
+  );
+  if (headers) new Headers(headers).forEach((value, key) => response.headers.append(key, value));
+  if (failure.retryAfter) response.headers.set("Retry-After", String(failure.retryAfter));
+  return response;
+}
+
+/** True for the `401 preview.invalid` / `preview.expired` answers of a preview that ended. */
+export function isOminityPreviewEnded(error: unknown): boolean {
+  const code = error instanceof OminityApiError || error instanceof OminityActionError ? error.code : undefined;
+  return code === "preview.invalid" || code === "preview.expired";
 }

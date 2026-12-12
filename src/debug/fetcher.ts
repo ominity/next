@@ -1,4 +1,4 @@
-import { HTTPClient, type Fetcher } from "@ominity/api-typescript";
+import { HTTPClient, type Fetcher } from "@ominity/api-typescript/channel";
 
 import { appendOminityDebugEntry } from "./store.js";
 import type {

@@ -1,3 +1,4 @@
+export * from "./config.js";
 export * from "./cms/index.js";
 export * from "./next/index.js";
 export * from "./commerce/index.js";

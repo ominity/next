@@ -1,7 +1,6 @@
 "use client";
 
-import type { Ominity } from "@ominity/api-typescript";
-import type { Paginated } from "@ominity/api-typescript/models";
+import type { ChannelClient, Page } from "@ominity/api-typescript/channel";
 import {
   createContext,
   useCallback,
@@ -21,41 +20,122 @@ import {
   type UseOminityMutationResult,
   type UseOminityQueryResult,
 } from "../actions/react.js";
-import { useOminityCustomerAccounts } from "../customer-accounts/react.js";
-import { CustomerAccountsError } from "../customer-accounts/errors.js";
-import type { CustomerPermissionRequirement } from "../customer-accounts/types.js";
-import { createOminityBrowserSdk, type OminityBrowserSdkOptions } from "./client.js";
+import type { OminityPublicConfig } from "../config.js";
+import { readBrowserCookie } from "../react/browser-cookies.js";
+import {
+  createOminityPublicClient,
+  createOminityUserClient,
+  DEFAULT_OMINITY_PROXY_BASE_PATH,
+} from "./client.js";
 import { toOminitySdkError } from "./errors.js";
 
 const DEFAULT_PAGE_SIZE = 20;
-const MAX_PAGE_SIZE = 250;
+/** The Channel API answers at most 100 items per page. */
+const MAX_PAGE_SIZE = 100;
+export const DEFAULT_OMINITY_PREVIEW_COOKIE = "ominity_preview";
 
-const OminitySdkContext = createContext<Ominity | null>(null);
-let defaultSdk: Ominity | null = null;
+export interface OminityClients {
+  readonly config: OminityPublicConfig;
+  /** The Channel API with the publishable key, straight from the browser. */
+  readonly public: ChannelClient;
+  /** The Channel API through the token-attaching proxy (the signed-in user's calls). */
+  readonly user: ChannelClient;
+  /** The user client acting for a customer (`Ominity-Customer`); cached per customer. */
+  forCustomer(customerId: number | string): ChannelClient;
+  readonly proxyPath: string;
+  readonly language: string | undefined;
+}
+
+const ClientsContext = createContext<OminityClients | null>(null);
 
 export interface OminitySdkProviderProps {
   readonly children: ReactNode;
-  /** A ready SDK instance; otherwise one is created from `options`. */
-  readonly sdk?: Ominity | undefined;
-  /** Read once, when the provider mounts. */
-  readonly options?: OminityBrowserSdkOptions | undefined;
+  /** `{ url, publishableKey }`; defaults to `NEXT_PUBLIC_OMINITY_URL` / `NEXT_PUBLIC_OMINITY_PUBLISHABLE_KEY`. */
+  readonly config?: OminityPublicConfig | undefined;
+  /** The language of the page (`Accept-Language` on every call). */
+  readonly language?: string | undefined;
+  /** The currency to price in (`Ominity-Currency`). */
+  readonly currency?: string | undefined;
+  /** Where the token-attaching proxy is mounted. Defaults to `/api/ominity`. */
+  readonly proxyPath?: string | undefined;
+  /** The storefront preview token; defaults to the `ominity_preview` cookie set by the draft route. */
+  readonly preview?: string | undefined;
+  /** Ready clients (tests, custom setups). */
+  readonly clients?: Partial<Pick<OminityClients, "public" | "user">> | undefined;
+}
+
+/** The public config from `NEXT_PUBLIC_OMINITY_URL` / `NEXT_PUBLIC_OMINITY_PUBLISHABLE_KEY` (inlined by Next). */
+export function publicConfigFromEnv(): OminityPublicConfig | null {
+  const url = typeof process === "object" ? process.env.NEXT_PUBLIC_OMINITY_URL : undefined;
+  const publishableKey = typeof process === "object" ? process.env.NEXT_PUBLIC_OMINITY_PUBLISHABLE_KEY : undefined;
+  return url && publishableKey ? { url, publishableKey } : null;
 }
 
 export function OminitySdkProvider(props: OminitySdkProviderProps) {
-  const created = useRef<Ominity | null>(null);
-  if (!props.sdk && !created.current) created.current = createOminityBrowserSdk(props.options);
-  const sdk = props.sdk ?? created.current as Ominity;
-  return <OminitySdkContext.Provider value={sdk}>{props.children}</OminitySdkContext.Provider>;
+  const config = props.config ?? publicConfigFromEnv();
+  if (!config) {
+    throw new Error("OminityProvider needs `config` ({ url, publishableKey }) or NEXT_PUBLIC_OMINITY_URL and NEXT_PUBLIC_OMINITY_PUBLISHABLE_KEY.");
+  }
+  const proxyPath = (props.proxyPath ?? DEFAULT_OMINITY_PROXY_BASE_PATH).replace(/\/+$/, "");
+  const [preview, setPreview] = useState<string | undefined>(props.preview);
+  useEffect(() => {
+    if (props.preview === undefined) setPreview(readBrowserCookie(DEFAULT_OMINITY_PREVIEW_COOKIE) || undefined);
+  }, [props.preview]);
+
+  const clients = useMemo<OminityClients>(() => {
+    const context = {
+      ...(props.language ? { language: props.language } : {}),
+      ...(props.currency ? { currency: props.currency } : {}),
+      ...(preview ? { preview } : {}),
+    };
+    const publicClient = props.clients?.public ?? createOminityPublicClient({ config, ...context });
+    const userClient = props.clients?.user ?? createOminityUserClient({ config, proxyPath, ...context });
+    const perCustomer = new Map<string, ChannelClient>();
+    return {
+      config,
+      public: publicClient,
+      user: userClient,
+      proxyPath,
+      language: props.language,
+      forCustomer(customerId) {
+        const key = String(customerId);
+        let client = perCustomer.get(key);
+        if (!client) {
+          client = userClient.withContext({ customer: customerId });
+          perCustomer.set(key, client);
+        }
+        return client;
+      },
+    };
+    // The config object may be re-created on every render; its values decide.
+  }, [config.url, config.publishableKey, props.language, props.currency, preview, proxyPath, props.clients?.public, props.clients?.user]);
+
+  return <ClientsContext.Provider value={clients}>{props.children}</ClientsContext.Provider>;
+}
+
+/** Both browser clients and the public config. Needs `OminityProvider` (or `OminitySdkProvider`). */
+export function useOminityClients(): OminityClients {
+  const clients = useContext(ClientsContext);
+  if (!clients) throw new Error("Ominity hooks must be used inside OminityProvider.");
+  return clients;
+}
+
+/** The clients when inside `OminityProvider`, otherwise null (for components that also work without it). */
+export function useOptionalOminityClients(): OminityClients | null {
+  return useContext(ClientsContext);
 }
 
 /**
- * The browser SDK from the nearest `OminitySdkProvider`, or a shared one talking to the default gateway path.
+ * The signed-in user's client: the Channel API through the token-attaching proxy. Every SDK method works as
+ * documented; calls without a signed-in user answer 401 on `user` routes.
  */
-export function useOminitySdk(): Ominity {
-  const sdk = useContext(OminitySdkContext);
-  if (sdk) return sdk;
-  defaultSdk ??= createOminityBrowserSdk();
-  return defaultSdk;
+export function useOminitySdk(): ChannelClient {
+  return useOminityClients().user;
+}
+
+/** The public client: the Channel API with the publishable key, straight from the browser. */
+export function useOminityPublicSdk(): ChannelClient {
+  return useOminityClients().public;
 }
 
 /** Reloads happen when this changes; compared by value. */
@@ -89,7 +169,7 @@ export interface OminitySdkQueryContext {
   readonly signal: AbortSignal;
 }
 
-export type OminitySdkQueryLoader<TData> = (sdk: Ominity, context: OminitySdkQueryContext) => Promise<TData>;
+export type OminitySdkQueryLoader<TData> = (sdk: ChannelClient, context: OminitySdkQueryContext) => Promise<TData>;
 
 export interface UseOminitySdkQueryOptions<TData> {
   /** The values the loader depends on, e.g. `[subscriptionId]`. The query reloads when they change. */
@@ -97,6 +177,8 @@ export interface UseOminitySdkQueryOptions<TData> {
   readonly enabled?: boolean | undefined;
   readonly initialData?: TData | undefined;
   readonly onError?: ((error: OminityActionError) => void) | undefined;
+  /** `public` for the publishable-key client; `user` (default) for the proxy. */
+  readonly client?: "user" | "public" | ChannelClient | undefined;
 }
 
 interface Keyed<TData> {
@@ -104,14 +186,20 @@ interface Keyed<TData> {
   readonly data: TData;
 }
 
+function useClient(choice: UseOminitySdkQueryOptions<unknown>["client"]): ChannelClient {
+  const clients = useOminityClients();
+  if (choice === "public") return clients.public;
+  if (choice && typeof choice === "object") return choice;
+  return clients.user;
+}
+
 /**
- * Loads data with the browser SDK: loading and error state, cancellation, and a reload when `key` changes. Data of a
+ * Loads data with a browser client: loading and error state, cancellation, and a reload when `key` changes. Data of a
  * previous key is never returned.
  *
  * ```tsx
  * const { data, loading } = useOminitySdkQuery(
- *   (sdk, { signal }) => sdk.commerce.products.get({ id }, { signal }),
- *   { key: [id] },
+ *   (sdk, { signal }) => sdk.account.contactPreferences({ signal }),
  * );
  * ```
  */
@@ -119,7 +207,7 @@ export function useOminitySdkQuery<TData>(
   loader: OminitySdkQueryLoader<TData>,
   options: UseOminitySdkQueryOptions<TData> = {},
 ): UseOminityQueryResult<TData> {
-  const sdk = useOminitySdk();
+  const sdk = useClient(options.client);
   const enabled = options.enabled ?? true;
   const key = serializedKey(options.key);
   const loaderRef = useLatest(loader);
@@ -153,18 +241,17 @@ export function useOminitySdkQuery<TData>(
 }
 
 /**
- * Runs a write with the browser SDK, exposing `pending`, the result and the error.
+ * Runs a write with a browser client, exposing `pending`, the result and the error.
  *
  * ```tsx
- * const quote = useOminitySdkMutation((sdk, offerId: number) =>
- *   sdk.commerce.customerSubscriptions.quoteChange({ customerId, subscriptionId, data: { toOfferId: offerId } }));
+ * const rename = useOminitySdkMutation((sdk, input: { id: number; name: string }) => sdk.account.passkeys.rename(input.id, input.name));
  * ```
  */
 export function useOminitySdkMutation<TInput, TResult>(
-  action: (sdk: Ominity, input: TInput) => Promise<TResult>,
-  options: UseOminityMutationOptions<TResult> = {},
+  action: (sdk: ChannelClient, input: TInput) => Promise<TResult>,
+  options: UseOminityMutationOptions<TResult> & { readonly client?: UseOminitySdkQueryOptions<unknown>["client"] } = {},
 ): UseOminityMutationResult<TInput, TResult> {
-  const sdk = useOminitySdk();
+  const sdk = useClient(options.client);
   const actionRef = useLatest(action);
   const onSuccessRef = useLatest(options.onSuccess);
   const onErrorRef = useLatest(options.onError);
@@ -184,17 +271,18 @@ export interface OminitySdkPageContext extends OminitySdkQueryContext {
   readonly limit: number;
 }
 
-export type OminitySdkPageLoader<TItem> = (sdk: Ominity, context: OminitySdkPageContext) => Promise<Paginated<TItem>>;
+export type OminitySdkPageLoader<TItem> = (sdk: ChannelClient, context: OminitySdkPageContext) => Promise<Page<TItem>>;
 
 export interface UseOminitySdkPaginatedQueryOptions {
   readonly key?: OminitySdkQueryKey;
   readonly enabled?: boolean | undefined;
-  /** Items per page, 1–250. Defaults to 20. */
+  /** Items per page, 1–100. Defaults to 20. */
   readonly pageSize?: number | undefined;
   readonly initialPage?: number | undefined;
   /** `pages` shows one page at a time; `append` adds each next page to the list ("load more"). Defaults to `pages`. */
   readonly mode?: "pages" | "append" | undefined;
   readonly onError?: ((error: OminityActionError) => void) | undefined;
+  readonly client?: UseOminitySdkQueryOptions<unknown>["client"];
 }
 
 export interface UseOminitySdkPaginatedQueryResult<TItem> {
@@ -224,16 +312,18 @@ export interface UseOminitySdkPaginatedQueryResult<TItem> {
 interface PageResult<TItem> {
   readonly key: string;
   readonly page: number;
-  readonly result: Paginated<TItem>;
+  readonly items: ReadonlyArray<TItem>;
+  readonly count: number;
+  readonly hasNext: boolean;
 }
 
 /**
- * Paginated lists with the browser SDK. While a next page loads the current one stays shown; a change of `key`
- * starts again from the first page and never shows the previous key's items.
+ * Paginated lists with a browser client (the SDK's `Page`). While a next page loads the current one stays shown; a
+ * change of `key` starts again from the first page and never shows the previous key's items.
  *
  * ```tsx
  * const orders = useOminitySdkPaginatedQuery(
- *   (sdk, { page, limit, signal }) => sdk.commerce.customerOrders.list({ customerId, page, limit }, { signal }),
+ *   (sdk, { page, limit, signal }) => sdk.commerce.customers.orders(customerId, { page, limit }, { signal }),
  *   { key: [customerId], mode: "append" },
  * );
  * ```
@@ -242,7 +332,7 @@ export function useOminitySdkPaginatedQuery<TItem>(
   loader: OminitySdkPageLoader<TItem>,
   options: UseOminitySdkPaginatedQueryOptions = {},
 ): UseOminitySdkPaginatedQueryResult<TItem> {
-  const sdk = useOminitySdk();
+  const sdk = useClient(options.client);
   const enabled = options.enabled ?? true;
   const mode = options.mode ?? "pages";
   const pageSize = Math.min(Math.max(Math.trunc(options.pageSize ?? DEFAULT_PAGE_SIZE), 1), MAX_PAGE_SIZE);
@@ -258,11 +348,16 @@ export function useOminitySdkPaginatedQuery<TItem>(
     { key, generation: 0, pages: new Map() },
   );
 
-  const pageLoader = useCallback(async ({ signal }: { signal: AbortSignal }): Promise<PageResult<TItem>> => ({
-    key: `${key}#${generation}`,
-    page,
-    result: await sdkCall(() => loaderRef.current(sdk, { signal, page, limit: pageSize })),
-  }), [sdk, key, generation, page, pageSize, loaderRef]);
+  const pageLoader = useCallback(async ({ signal }: { signal: AbortSignal }): Promise<PageResult<TItem>> => {
+    const result = await sdkCall(() => loaderRef.current(sdk, { signal, page, limit: pageSize }));
+    return {
+      key: `${key}#${generation}`,
+      page,
+      items: result.items,
+      count: result.count,
+      hasNext: result.hasNextPage(),
+    };
+  }, [sdk, key, generation, page, pageSize, loaderRef]);
   const onError = useCallback((error: OminityActionError) => onErrorRef.current?.(error), [onErrorRef]);
   const query = useOminityQuery<PageResult<TItem>>(pageLoader, { enabled, onError });
 
@@ -272,13 +367,13 @@ export function useOminitySdkPaginatedQuery<TItem>(
     if (mode !== "append" || !current) return;
     setLoaded((previous) => {
       const pages = new Map(previous.key === key && previous.generation === generation ? previous.pages : []);
-      pages.set(current.page, current.result.items);
+      pages.set(current.page, current.items);
       return { key, generation, pages };
     });
   }, [current, generation, key, mode]);
 
   const items = useMemo((): ReadonlyArray<TItem> => {
-    if (mode !== "append") return current?.result.items ?? [];
+    if (mode !== "append") return current?.items ?? [];
     if (loaded.key !== key || loaded.generation !== generation) return [];
     const all: TItem[] = [];
     for (let index = initialPage; loaded.pages.has(index); index += 1) {
@@ -287,10 +382,10 @@ export function useOminitySdkPaginatedQuery<TItem>(
     return all;
   }, [current, generation, initialPage, key, loaded, mode]);
 
-  const result = current?.result;
-  const hasNext = result?.hasNext ?? false;
+  const hasNext = current?.hasNext ?? false;
   const hasPrevious = page > 1;
   const loading = enabled && (query.loading || (!current && query.error === null));
+  const count = current?.count ?? 0;
 
   const setPage = useCallback((next: number) => {
     setPosition({ key, page: Math.max(Math.trunc(next), 1), generation });
@@ -306,8 +401,8 @@ export function useOminitySdkPaginatedQuery<TItem>(
     items,
     page,
     pageSize,
-    count: result?.count ?? 0,
-    totalPages: result?.totalPages ?? 0,
+    count,
+    totalPages: count > 0 ? Math.ceil(count / pageSize) : 0,
     hasNext,
     hasPrevious,
     loading,
@@ -327,79 +422,4 @@ export function useOminitySdkPaginatedQuery<TItem>(
     },
   };
 }
-
-export interface OminityCustomerSdkContext {
-  readonly customerId: number;
-}
-
-export interface UseOminityCustomerSdkOptions {
-  /** Only loads when the active customer membership has these permissions. */
-  readonly permission?: CustomerPermissionRequirement | undefined;
-  readonly permissionMode?: "all" | "any" | undefined;
-}
-
-function useActiveCustomer(options: UseOminityCustomerSdkOptions): { customerId: number | null; enabled: boolean } {
-  const accounts = useOminityCustomerAccounts();
-  const allowed = !options.permission
-    || (options.permissionMode === "any" ? accounts.canAny(options.permission) : accounts.canAll(options.permission));
-  return {
-    customerId: accounts.activeCustomerId,
-    enabled: accounts.ready && accounts.activeCustomerId !== null && allowed,
-  };
-}
-
-/**
- * `useOminitySdkQuery` for the active customer (needs `OminityCustomerAccountsProvider`). Reloads when the customer is
- * switched and never returns the previous customer's data.
- */
-export function useOminityCustomerSdkQuery<TData>(
-  loader: (sdk: Ominity, context: OminitySdkQueryContext & OminityCustomerSdkContext) => Promise<TData>,
-  options: UseOminitySdkQueryOptions<TData> & UseOminityCustomerSdkOptions = {},
-): UseOminityQueryResult<TData> {
-  const { customerId, enabled } = useActiveCustomer(options);
-  const loaderRef = useLatest(loader);
-
-  return useOminitySdkQuery(
-    (sdk, context) => loaderRef.current(sdk, { ...context, customerId: customerId as number }),
-    {
-      ...options,
-      key: [customerId, options.key],
-      enabled: (options.enabled ?? true) && enabled,
-    },
-  );
-}
-
-/** `useOminitySdkPaginatedQuery` for the active customer (needs `OminityCustomerAccountsProvider`). */
-export function useOminityCustomerSdkPaginatedQuery<TItem>(
-  loader: (sdk: Ominity, context: OminitySdkPageContext & OminityCustomerSdkContext) => Promise<Paginated<TItem>>,
-  options: UseOminitySdkPaginatedQueryOptions & UseOminityCustomerSdkOptions = {},
-): UseOminitySdkPaginatedQueryResult<TItem> {
-  const { customerId, enabled } = useActiveCustomer(options);
-  const loaderRef = useLatest(loader);
-
-  return useOminitySdkPaginatedQuery(
-    (sdk, context) => loaderRef.current(sdk, { ...context, customerId: customerId as number }),
-    {
-      ...options,
-      key: [customerId, options.key],
-      enabled: (options.enabled ?? true) && enabled,
-    },
-  );
-}
-
-/** `useOminitySdkMutation` for the active customer (needs `OminityCustomerAccountsProvider`). */
-export function useOminityCustomerSdkMutation<TInput, TResult>(
-  action: (sdk: Ominity, input: TInput, context: OminityCustomerSdkContext) => Promise<TResult>,
-  options: UseOminityMutationOptions<TResult> = {},
-): UseOminityMutationResult<TInput, TResult> {
-  const accounts = useOminityCustomerAccounts();
-  const customerId = accounts.activeCustomerId;
-  const actionRef = useLatest(action);
-
-  return useOminitySdkMutation((sdk, input: TInput) => {
-    if (customerId === null) {
-      throw new CustomerAccountsError("No customer account is active.", 409, "NO_ACTIVE_CUSTOMER");
-    }
-    return actionRef.current(sdk, input, { customerId });
-  }, options);
-}
+export { useOminityCustomerSdkMutation, useOminityCustomerSdkPaginatedQuery, useOminityCustomerSdkQuery } from "../customer-accounts/react.js";

@@ -1,95 +1,37 @@
-import {
-  createOminityAuthEmailCodeSendRouteHandler,
-  createOminityAuthEmailCodeVerifyRouteHandler,
-  createOminityAuthLoginActivityRouteHandlers,
-  createOminityAuthLoginRouteHandler,
-  createOminityAuthLogoutRouteHandler,
-  createOminityAuthMeRouteHandler,
-  createOminityAuthMfaMethodsRouteHandler,
-  createOminityAuthMfaSendRouteHandler,
-  createOminityAuthMfaValidateRouteHandler,
-  createOminityAuthPasskeyChallengeRouteHandler,
-  createOminityAuthPasskeyVerifyRouteHandler,
-  createOminityAuthPasswordForgotRouteHandler,
-  createOminityAuthPasswordResetRouteHandler,
-  createOminityAuthRecoveryValidateRouteHandler,
-  createOminityAuthRefreshRouteHandler,
-  createOminityAuthRegisterRouteHandler,
-  createOminityAuthSocialRouteHandlers,
-} from "../auth/server/route-handlers.js";
-import {
-  createOminityCommerceRouteHandlers,
-  type OminityCommerceRouteHandlerConfig,
-} from "../commerce/server/route-handlers.js";
-import {
-  createOminityCustomerAccountsRouteHandlers,
-  type OminityCustomerAccountsRouteHandlerConfig,
-} from "../customer-accounts/server/route-handlers.js";
-import { getCachedOminityDebugHttpClient } from "../debug/fetcher.js";
+import { createOminityAuthRouteHandler, type OminityAuthRouteConfig } from "../auth/server/route-handlers.js";
 import { createOminityDebugRouteHandlers } from "../debug/route.js";
-import {
-  createOminityFormSubmitRouteHandler,
-  type CreateOminityFormSubmitRouteHandlerConfig,
-} from "../forms/server/route-handlers.js";
-import { createOminityDraftRouteHandlers } from "../next/draft-mode.js";
-import {
-  createOminityTrackingProxyRouteHandlers,
-  type OminityTrackingProxyRouteHandlersConfig,
-} from "../next/tracking-proxy.js";
-import {
-  createOminitySdkGatewayRouteHandlers,
-  type OminitySdkGatewayConfig,
-} from "../sdk/server/gateway.js";
-import type { MaybePromise } from "../server/route-utils.js";
+import { createOminityDraftRouteHandlers, type OminityDraftRouteOptions } from "../next/draft-mode.js";
+import { createOminityProxyRouteHandler, type OminityProxyConfig } from "../sdk/server/proxy.js";
+import type { OminityConfig } from "../config.js";
 
 const METHODS = ["GET", "POST", "PATCH", "PUT", "DELETE"] as const;
 
 export type OminityRouteMethod = typeof METHODS[number];
 type Handler = (request: Request) => Promise<Response>;
-type MethodHandlers = Partial<Record<OminityRouteMethod, Handler>>;
 
 /**
- * Everything the browser-facing package features need, mounted once:
+ * Everything the package needs on the server, mounted once. The browser calls the Channel API directly for public
+ * reads, the cart, checkout, forms and tracking; only the user's tokens need the server:
  *
  * | Path (below `basePath`) | Feature |
  * |---|---|
- * | `auth/*` | sign-in, registration, MFA, password reset, session, login activity, social login, passkey sign-in |
- * | `commerce/*` | cart, checkout, shipping and payment methods, order payments |
- * | `customer-accounts/*` | account context, switching, team and invitations |
- * | `ominity/*` | the browser SDK gateway |
- * | `events` | visitor tracking |
- * | `forms/submit` | CMS form submissions |
- * | `draft` | draft mode for CMS previews |
+ * | `auth/*` | sign-in flows that end in tokens, the session, sign-out ({@link createOminityAuthRouteHandler}) |
+ * | `ominity/*` | the token-attaching proxy to `/api/channel/v1/*` |
+ * | `draft` | storefront previews (`?ominityPreview=prv_…`) |
  * | `dev-tool/requests` | the Ominity Dev Tool |
  *
  * Set a feature to `false` to switch it off; its paths then answer 404.
  */
-export interface OminityRouteHandlersConfig extends Omit<OminityCustomerAccountsRouteHandlerConfig, "basePath"> {
+export interface OminityRouteHandlersConfig {
   /** Where the catch-all route is mounted. Defaults to `/api`, matching the package's client defaults. */
   readonly basePath?: string | undefined;
-  readonly auth?: false | {
-    /** Where social login returns to; evaluated per request so it can follow the channel's default locale. */
-    readonly socialLoginSuccessPath?: string | (() => MaybePromise<string>) | undefined;
-    readonly socialLoginFailurePath?: string | (() => MaybePromise<string>) | undefined;
-    /** The MFA page, for social sign-ins that still need a second factor. */
-    readonly socialLoginMfaPath?: string | (() => MaybePromise<string>) | undefined;
-  } | undefined;
-  readonly commerce?: false | Pick<
-    OminityCommerceRouteHandlerConfig,
-    "cartCookieName" | "cartCookieMaxAgeSeconds" | "paymentMethodsLimit" | "resolveCountry" | "guestCheckout" | "checkoutFields"
-  > | undefined;
-  readonly customerAccounts?: boolean | undefined;
-  readonly sdkGateway?: false | Partial<Pick<OminitySdkGatewayConfig, "rules" | "denyRules" | "maxBodyBytes" | "membershipCacheSeconds">> | undefined;
-  readonly tracking?: false | Partial<Pick<
-    OminityTrackingProxyRouteHandlersConfig,
-    "enabled" | "debug" | "logDebugSnapshots" | "disabledReason" | "onBeforeForward" | "enrichEvent"
-  >> | undefined;
-  readonly forms?: false | Partial<Pick<
-    CreateOminityFormSubmitRouteHandlerConfig,
-    "recaptchaSecret" | "recaptchaVerificationUrl" | "formsValidateFormId"
-  >> | undefined;
-  /** Secret for `draft?secret=…`; draft mode is off without it. */
-  readonly draftToken?: string | undefined;
+  /** Defaults to the `OMINITY_*` environment variables. */
+  readonly config?: OminityConfig | undefined;
+  /** The site's public URL (same-origin checks, redirect URIs). Defaults to the request's origin. */
+  readonly siteUrl?: string | undefined;
+  readonly auth?: false | Omit<OminityAuthRouteConfig, "basePath" | "config" | "siteUrl"> | undefined;
+  readonly proxy?: false | Pick<OminityProxyConfig, "maxBodyBytes" | "timeoutMs"> | undefined;
+  readonly draft?: false | Omit<OminityDraftRouteOptions, "config"> | undefined;
   readonly devTool?: boolean | undefined;
 }
 
@@ -103,164 +45,66 @@ function normalizedBasePath(value: string | undefined): string {
   return path.length > 1 ? path.replace(/\/+$/, "") : "";
 }
 
-async function resolvePath(value: string | (() => MaybePromise<string>) | undefined): Promise<string | undefined> {
-  return typeof value === "function" ? value() : value;
-}
-
-function notFound(): Response {
-  return new Response(JSON.stringify({ error: "Route not found.", code: "NOT_FOUND" }), {
-    status: 404,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-  });
-}
-
-function methodNotAllowed(allowed: ReadonlyArray<string>): Response {
-  return new Response(JSON.stringify({ error: "Method not allowed.", code: "METHOD_NOT_ALLOWED" }), {
-    status: 405,
-    headers: { "Content-Type": "application/json", Allow: allowed.join(", "), "Cache-Control": "no-store" },
-  });
+function json(status: number, error: string, code: string, headers: Record<string, string> = {}): Response {
+  return Response.json({ error, code }, { status, headers: { "Cache-Control": "no-store", ...headers } });
 }
 
 /**
- * One App Router catch-all for every package route, configured once:
+ * One App Router catch-all for every package route:
  *
  * ```ts
  * // app/api/[...ominity]/route.ts
- * export const { GET, POST, PATCH, PUT, DELETE } = createOminityRouteHandlers(config);
+ * export const { GET, POST, PATCH, PUT, DELETE } = createOminityRouteHandlers();
  * ```
  */
-export function createOminityRouteHandlers(config: OminityRouteHandlersConfig): OminityRouteHandlers {
+export function createOminityRouteHandlers(config: OminityRouteHandlersConfig = {}): OminityRouteHandlers {
   const basePath = normalizedBasePath(config.basePath);
-  const exact = new Map<string, MethodHandlers>();
-  const prefixes: Array<{ readonly prefix: string; readonly handlers: MethodHandlers }> = [];
-
-  // With the dev tool on, commerce and customer-account API calls show up in its request log. Auth calls stay out:
-  // the log keeps request bodies, and those carry passwords and tokens.
-  const debugClient = (source: "commerce" | "customer-accounts") => config.sdkHttpClient
-    ?? (config.devTool ? getCachedOminityDebugHttpClient({ source }) : undefined);
-  const commerceClient = debugClient("commerce");
-  const customerAccountsClient = debugClient("customer-accounts");
-
-  const commerceConfig: OminityCommerceRouteHandlerConfig = {
-    ...config,
-    ...(config.commerce || {}),
-    ...(commerceClient ? { sdkHttpClient: commerceClient } : {}),
-    basePath: `${basePath}/commerce`,
+  const shared = {
+    ...(config.config ? { config: config.config } : {}),
+    ...(config.siteUrl ? { siteUrl: config.siteUrl } : {}),
   };
-  const formsConfig: CreateOminityFormSubmitRouteHandlerConfig = {
-    ominityApiKey: config.ominityApiKey,
-    ominityBaseUrl: config.ominityBaseUrl,
-    resolveLanguage: config.resolveLanguage,
-    ...(config.forms || {}),
-  };
-
-  if (config.auth !== false) {
-    const auth = config.auth ?? {};
-    exact.set("auth/login", { POST: createOminityAuthLoginRouteHandler(config) });
-    exact.set("auth/logout", { POST: createOminityAuthLogoutRouteHandler(config) });
-    exact.set("auth/me", { GET: createOminityAuthMeRouteHandler(config) });
-    exact.set("auth/refresh", { POST: createOminityAuthRefreshRouteHandler(config) });
-    exact.set("auth/register", { POST: createOminityAuthRegisterRouteHandler(config) });
-    exact.set("auth/email-code/send", { POST: createOminityAuthEmailCodeSendRouteHandler(config) });
-    exact.set("auth/email-code/verify", { POST: createOminityAuthEmailCodeVerifyRouteHandler(config) });
-    exact.set("auth/passkey/challenge", { POST: createOminityAuthPasskeyChallengeRouteHandler(config) });
-    exact.set("auth/passkey/verify", { POST: createOminityAuthPasskeyVerifyRouteHandler(config) });
-    exact.set("auth/password/forgot", { POST: createOminityAuthPasswordForgotRouteHandler(config) });
-    exact.set("auth/password/reset", { POST: createOminityAuthPasswordResetRouteHandler(config) });
-    exact.set("auth/mfa/methods", { GET: createOminityAuthMfaMethodsRouteHandler(config) });
-    exact.set("auth/mfa/send", { POST: createOminityAuthMfaSendRouteHandler(config) });
-    exact.set("auth/mfa/validate", { POST: createOminityAuthMfaValidateRouteHandler(config) });
-    exact.set("auth/mfa/recovery/validate", { POST: createOminityAuthRecoveryValidateRouteHandler(config) });
-    prefixes.push({
-      prefix: "auth/login-activity",
-      handlers: createOminityAuthLoginActivityRouteHandlers({
-        ...config,
-        loginActivityBasePath: `${basePath}/auth/login-activity`,
-      }),
-    });
-    prefixes.push({
-      prefix: "auth/social",
-      handlers: {
-        async GET(request) {
-          const [successPath, failurePath, mfaPath] = await Promise.all([
-            resolvePath(auth.socialLoginSuccessPath),
-            resolvePath(auth.socialLoginFailurePath),
-            resolvePath(auth.socialLoginMfaPath),
-          ]);
-          return createOminityAuthSocialRouteHandlers({
-            ...config,
-            socialLoginBasePath: `${basePath}/auth/social`,
-            ...(successPath ? { socialLoginSuccessPath: successPath } : {}),
-            ...(failurePath ? { socialLoginFailurePath: failurePath } : {}),
-            ...(mfaPath ? { socialLoginMfaPath: mfaPath } : {}),
-          }).GET(request);
-        },
-      },
-    });
-  }
-
-  if (config.commerce !== false) {
-    prefixes.push({ prefix: "commerce", handlers: createOminityCommerceRouteHandlers(commerceConfig) });
-  }
-
-  if (config.customerAccounts !== false) {
-    prefixes.push({
-      prefix: "customer-accounts",
-      handlers: createOminityCustomerAccountsRouteHandlers({
-        ...config,
-        ...(customerAccountsClient ? { sdkHttpClient: customerAccountsClient } : {}),
-        basePath: `${basePath}/customer-accounts`,
-      }),
-    });
-  }
-
-  if (config.sdkGateway !== false) {
-    prefixes.push({
-      prefix: "ominity",
-      handlers: createOminitySdkGatewayRouteHandlers({
-        ...config,
-        ...(config.sdkGateway || {}),
-        basePath: `${basePath}/ominity`,
-      }),
-    });
-  }
-
-  if (config.tracking !== false) {
-    const tracking = config.tracking ?? {};
-    exact.set("events", createOminityTrackingProxyRouteHandlers({
-      ominityApiKey: config.ominityApiKey,
-      ominityBaseUrl: config.ominityBaseUrl,
-      enabled: Boolean(config.ominityApiKey && config.ominityBaseUrl),
-      ...tracking,
-    }));
-  }
-
-  if (config.forms !== false) {
-    exact.set("forms/submit", { POST: createOminityFormSubmitRouteHandler(formsConfig) });
-  }
-
-  exact.set("draft", createOminityDraftRouteHandlers({ draftToken: config.draftToken }));
-
-  if (config.devTool) {
-    const devTool = createOminityDebugRouteHandlers({ enabled: true });
-    exact.set("dev-tool/requests", { GET: devTool.GET, DELETE: () => devTool.DELETE() });
-  }
-
-  function resolve(request: Request): MethodHandlers | null {
-    const pathname = new URL(request.url).pathname.replace(/\/+$/, "");
-    if (!pathname.startsWith(`${basePath}/`)) return null;
-    const path = pathname.slice(basePath.length + 1);
-
-    const handlers = exact.get(path);
-    if (handlers) return handlers;
-    return prefixes.find(({ prefix }) => path === prefix || path.startsWith(`${prefix}/`))?.handlers ?? null;
-  }
+  const auth = config.auth === false ? null : createOminityAuthRouteHandler({
+    ...(config.auth ?? {}),
+    ...shared,
+    basePath: `${basePath}/auth`,
+  });
+  const proxy = config.proxy === false ? null : createOminityProxyRouteHandler({
+    ...(config.proxy ?? {}),
+    ...shared,
+    basePath: `${basePath}/ominity`,
+  });
+  const draft = config.draft === false ? null : createOminityDraftRouteHandlers({
+    ...(config.draft ?? {}),
+    ...(config.config ? { config: config.config } : {}),
+  });
+  const devTool = config.devTool ? createOminityDebugRouteHandlers({ enabled: true }) : null;
 
   const dispatch = (method: OminityRouteMethod): Handler => async (request) => {
-    const handlers = resolve(request);
-    if (!handlers) return notFound();
-    const handler = handlers[method];
-    return handler ? handler(request) : methodNotAllowed(Object.keys(handlers));
+    const pathname = new URL(request.url).pathname.replace(/\/+$/, "");
+    if (!pathname.startsWith(`${basePath}/`)) return json(404, "Route not found.", "not_found");
+    const path = pathname.slice(basePath.length + 1);
+    const segments = path.split("/").filter(Boolean).map((segment) => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    });
+
+    if (segments[0] === "auth" && auth) {
+      if (method !== "GET" && method !== "POST") return json(405, "Method not allowed.", "method_not_allowed", { Allow: "GET, POST" });
+      return auth(request, segments.slice(1));
+    }
+    if (segments[0] === "ominity" && proxy) return proxy(request);
+    if (path === "draft" && draft) {
+      return method === "GET" ? draft.GET(request) : json(405, "Method not allowed.", "method_not_allowed", { Allow: "GET" });
+    }
+    if (path === "dev-tool/requests" && devTool) {
+      if (method === "GET") return devTool.GET(request);
+      if (method === "DELETE") return devTool.DELETE();
+      return json(405, "Method not allowed.", "method_not_allowed", { Allow: "GET, DELETE" });
+    }
+    return json(404, "Route not found.", "not_found");
   };
 
   return {

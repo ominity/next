@@ -1,20 +1,21 @@
+import type { ChannelClient } from "@ominity/api-typescript/channel";
+
 import {
-  createOminityApiKeySdk,
-  createOminityUserAccessSdk,
-  requireOminityAuthenticatedUserContext,
-  type OminityAuthenticatedUserContext,
-  type OminityAuthRouteHandlerConfig,
-} from "../../auth/server/route-handlers.js";
+  readSessionCookie,
+  resolveSessionSettings,
+  type OminitySessionSettings,
+  type ResolvedSessionSettings,
+} from "../../auth/server/session-store.js";
+import { isOminitySessionExpired, type OminitySession } from "../../auth/session.js";
 import {
-  requireOminityActiveCustomerContext,
-  type OminityActiveCustomerContext,
-  type OminityCustomerContextConfig,
-} from "../../customer-accounts/server/context.js";
-import {
+  customerMembership,
   hasAnyCustomerPermission,
   hasEveryCustomerPermission,
   hasCustomerPermission,
 } from "../../customer-accounts/permissions.js";
+import type { CustomerMembership } from "../../customer-accounts/types.js";
+import { createOminityServerClient } from "../../sdk/server/clients.js";
+import { readRequestCookie } from "../../server/cookies.js";
 import {
   asNonEmptyString,
   createRequestLanguageResolver,
@@ -22,6 +23,7 @@ import {
   jsonError,
   jsonResponse,
   type MaybePromise,
+  type OminityRequestLanguageResolver,
 } from "../../server/route-utils.js";
 import type { OminityActionMethod } from "../types.js";
 
@@ -134,16 +136,33 @@ export type OminityActionHandler = (
   routeContext?: OminityActionRouteContext,
 ) => Promise<Response>;
 
+/** Where server actions get their Channel API settings and session. */
+export interface OminityActionServerConfig extends OminitySessionSettings {
+  /** The site's public URL, for the same-origin check. */
+  readonly siteUrl?: string | undefined;
+  /** The language of a request (`Accept-Language` towards Ominity). */
+  readonly resolveLanguage?: OminityRequestLanguageResolver | undefined;
+  /** The cookie of the active customer (set by `OminityProvider`). Defaults to `ominity_customer`. */
+  readonly customerCookieName?: string | undefined;
+}
+
 export interface OminityApiKeyActionContext {
-  readonly sdk: ReturnType<typeof createOminityApiKeySdk>;
+  /** The Channel API with the secret key (or the publishable key without one), forwarding the visitor. */
+  readonly sdk: ChannelClient;
   readonly language?: string | undefined;
 }
 
-export interface OminityUserActionContext extends OminityAuthenticatedUserContext {
-  readonly sdk: ReturnType<typeof createOminityUserAccessSdk>;
+export interface OminityUserActionContext {
+  /** The Channel API with the signed-in user's token. */
+  readonly sdk: ChannelClient;
+  readonly session: OminitySession;
+  readonly language?: string | undefined;
 }
 
-export type OminityCustomerActionContext = OminityActiveCustomerContext;
+export interface OminityCustomerActionContext extends OminityUserActionContext {
+  readonly customerId: number;
+  readonly membership: CustomerMembership;
+}
 
 type ActionWithoutResolver<
   TContext extends object,
@@ -171,7 +190,7 @@ export type OminityApiKeyActionOptions<
   TResult,
   TResponse
 > & {
-  readonly config: OminityAuthRouteHandlerConfig;
+  readonly config?: OminityActionServerConfig | undefined;
 };
 
 export type OminityUserActionOptions<
@@ -188,7 +207,7 @@ export type OminityUserActionOptions<
   TResult,
   TResponse
 > & {
-  readonly config: OminityAuthRouteHandlerConfig;
+  readonly config?: OminityActionServerConfig | undefined;
 };
 
 export type OminityCustomerActionOptions<
@@ -205,7 +224,7 @@ export type OminityCustomerActionOptions<
   TResult,
   TResponse
 > & {
-  readonly config: OminityCustomerContextConfig;
+  readonly config?: OminityActionServerConfig | undefined;
   readonly permission?: string | undefined;
   readonly everyPermission?: string | ReadonlyArray<string> | undefined;
   readonly anyPermission?: string | ReadonlyArray<string> | undefined;
@@ -499,7 +518,31 @@ export function createOminityAction<
   };
 }
 
-/** Creates an action backed by the server-only Ominity API key. */
+function sessionSettings(config: OminityActionServerConfig): () => ResolvedSessionSettings {
+  let resolved: ResolvedSessionSettings | null = null;
+  return () => (resolved ??= resolveSessionSettings(config));
+}
+
+async function userContext(
+  config: OminityActionServerConfig,
+  settings: () => ResolvedSessionSettings,
+  getLanguage: (request: Request) => Promise<string | undefined>,
+  request: Request,
+): Promise<OminityUserActionContext | Response> {
+  const s = settings();
+  const session = await readSessionCookie(request, s);
+  if (!session) return jsonError(401, "unauthenticated", "You must be signed in.");
+  // Not refreshed here: the browser's next call to the auth routes or the proxy refreshes the session cookie.
+  if (isOminitySessionExpired(session)) return jsonError(401, "session_expired", "Your session has expired. Please try again.");
+  const language = await getLanguage(request);
+  return {
+    session,
+    sdk: createOminityServerClient({ config: s.config, request, accessToken: session.accessToken, ...(language ? { language } : {}) }),
+    ...(language ? { language } : {}),
+  };
+}
+
+/** Creates an action backed by the server's channel key (secret key when configured). */
 export function createOminityApiKeyAction<
   TQuery = OminityActionQueryInput,
   TBody = undefined,
@@ -509,22 +552,23 @@ export function createOminityApiKeyAction<
 >(
   options: OminityApiKeyActionOptions<TQuery, TBody, TParams, TResult, TResponse>,
 ): OminityActionHandler {
-  const { config, ...action } = options;
+  const { config = {}, ...action } = options;
   const getLanguage = createRequestLanguageResolver(config.resolveLanguage);
+  const settings = sessionSettings(config);
   return createOminityAction({
     ...action,
     siteUrl: config.siteUrl,
     async resolveContext(request): Promise<OminityApiKeyActionContext> {
       const language = await getLanguage(request);
       return {
-        sdk: createOminityApiKeySdk(config, language),
+        sdk: createOminityServerClient({ config: settings().config, request, ...(language ? { language } : {}) }),
         ...(language ? { language } : {}),
       };
     },
   });
 }
 
-/** Creates an action authenticated from the encrypted user session cookie. */
+/** Creates an action authenticated from the encrypted session cookie; `sdk` carries the user's token. */
 export function createOminityUserAction<
   TQuery = OminityActionQueryInput,
   TBody = undefined,
@@ -534,29 +578,20 @@ export function createOminityUserAction<
 >(
   options: OminityUserActionOptions<TQuery, TBody, TParams, TResult, TResponse>,
 ): OminityActionHandler {
-  const { config, ...action } = options;
+  const { config = {}, ...action } = options;
+  const getLanguage = createRequestLanguageResolver(config.resolveLanguage);
+  const settings = sessionSettings(config);
   return createOminityAction({
     ...action,
     sameOrigin: action.sameOrigin ?? action.method !== "GET",
     siteUrl: config.siteUrl,
-    async resolveContext(request): Promise<OminityUserActionContext | Response> {
-      const context = await requireOminityAuthenticatedUserContext(config, request);
-      if (context instanceof Response) return context;
-      return {
-        ...context,
-        sdk: createOminityUserAccessSdk(
-          config,
-          context.session.accessToken,
-          context.language,
-        ),
-      };
-    },
+    resolveContext: (request) => userContext(config, settings, getLanguage, request),
   });
 }
 
 /**
- * Creates an authenticated active-customer action with optional role-derived
- * permission requirements. Ominity remains the final authorization boundary.
+ * Creates an action for the active customer (`Ominity-Customer` header, else the `ominity_customer` cookie), with
+ * optional permission requirements. Ominity remains the final authorization boundary.
  */
 export function createOminityCustomerAction<
   TQuery = OminityActionQueryInput,
@@ -568,18 +603,39 @@ export function createOminityCustomerAction<
   options: OminityCustomerActionOptions<TQuery, TBody, TParams, TResult, TResponse>,
 ): OminityActionHandler {
   const {
-    config,
+    config = {},
     permission,
     everyPermission,
     anyPermission,
     authorize,
     ...action
   } = options;
+  const getLanguage = createRequestLanguageResolver(config.resolveLanguage);
+  const settings = sessionSettings(config);
   return createOminityAction({
     ...action,
     sameOrigin: action.sameOrigin ?? action.method !== "GET",
     siteUrl: config.siteUrl,
-    resolveContext: (request) => requireOminityActiveCustomerContext(config, request),
+    async resolveContext(request): Promise<OminityCustomerActionContext | Response> {
+      const user = await userContext(config, settings, getLanguage, request);
+      if (user instanceof Response) return user;
+      const raw = asNonEmptyString(request.headers.get("ominity-customer"))
+        ?? readRequestCookie(request, config.customerCookieName ?? "ominity_customer");
+      const customerId = Number(raw);
+      if (!Number.isInteger(customerId) || customerId <= 0) {
+        return jsonError(409, "no_active_customer", "No customer account is active.");
+      }
+      const userId = user.session.userId ?? null;
+      let membership: CustomerMembership | null = null;
+      for await (const customer of await user.sdk.account.customers({ limit: 100 })) {
+        if (customer.id === customerId) {
+          membership = customerMembership(customer, userId);
+          break;
+        }
+      }
+      if (!membership) return jsonError(403, "customer.not_a_member", "You are not a member of this customer account.");
+      return { ...user, sdk: user.sdk.withContext({ customer: customerId }), customerId, membership };
+    },
     async authorize(context) {
       const allowed = (!permission || hasCustomerPermission(context.membership, permission))
         && (!everyPermission || hasEveryCustomerPermission(context.membership, everyPermission))
@@ -587,7 +643,7 @@ export function createOminityCustomerAction<
       if (!allowed) {
         return jsonError(
           403,
-          "MISSING_CUSTOMER_PERMISSION",
+          "missing_customer_permission",
           "You do not have permission to perform this customer action.",
         );
       }

@@ -1,4 +1,4 @@
-import { SDK_VERSION } from "@ominity/api-typescript";
+import { SDK_VERSION } from "@ominity/api-typescript/channel";
 
 import type { CmsChannel, CmsLocale } from "../cms/index.js";
 import { OMINITY_NEXT_PACKAGE_VERSION } from "./package-info.js";
