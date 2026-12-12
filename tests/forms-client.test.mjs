@@ -52,20 +52,30 @@ test("submissions go straight to the Channel API; validation errors keep the API
   );
 });
 
-test("file uploads ask for a presigned upload, put the file there and keep the upload token", async (t) => {
+test("file uploads ask for a presigned upload, put the file there and keep the storage key", async (t) => {
   const api = fakeChannelApi({
-    "POST forms/101/uploads": () => hal({ url: "https://uploads.test/bucket/file?sig=1", method: "PUT", headers: { "x-amz-acl": "private" }, token: "upl_1", expiresAt: "2030-01-01T00:00:00Z" }, 201),
+    "POST forms/101/uploads": () => hal({
+      key: "forms/tmp/101/01jf3q7r.pdf",
+      url: "https://uploads.test/bucket/file?sig=1",
+      method: "PUT",
+      headers: { "x-amz-acl": "private" },
+      expiresAt: "2030-01-01T00:00:00Z",
+      field: "cv",
+      filename: "cv.pdf",
+      mimeType: "application/pdf",
+      size: 5,
+    }, 201),
     "PUT https://uploads.test/bucket/file?sig=1": () => new Response(null, { status: 200 }),
   });
   t.after(api.restore);
 
   const file = new File(["hello"], "cv.pdf", { type: "application/pdf" });
   const value = await createFormsClient({ config }).upload({ formId: 101, field: "cv", file });
-  assert.deepEqual(api.calls[0].body, { field: "cv", filename: "cv.pdf", contentType: "application/pdf", size: 5 });
+  assert.deepEqual(api.calls[0].body, { field: "cv", filename: "cv.pdf", mimeType: "application/pdf", size: 5 });
   assert.equal(api.calls[1].method, "PUT");
   assert.equal(api.calls[1].headers.get("x-amz-acl"), "private");
   assert.equal(api.calls[1].body, "hello");
-  assert.deepEqual(value, { key: "upl_1", url: "https://uploads.test/bucket/file", filename: "cv.pdf", mimeType: "application/pdf", size: 5 });
+  assert.deepEqual(value, { key: "forms/tmp/101/01jf3q7r.pdf", url: "https://uploads.test/bucket/file", filename: "cv.pdf", mimeType: "application/pdf", size: 5 });
 });
 
 test("createFormsClient supports adapter usage", async () => {

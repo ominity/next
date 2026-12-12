@@ -72,8 +72,9 @@ browser; Ominity checks the captcha, sees the visitor's IP and user agent direct
 ### File uploads
 
 A file field keeps the chosen file until submit. The renderer then asks for an upload with
-`POST forms/{form}/uploads` (`{ field, filename, contentType, size }`), sends the file to the presigned URL it
-answers, and submits the field as `{ key: <upload token>, url, filename, mimeType, size }`. Outside the renderer:
+`POST forms/{form}/uploads` (`{ field, filename, mimeType, size }`), `PUT`s the file to the presigned URL it answers
+(with its `headers`), and submits the field as `{ key, url, filename, mimeType, size }` (`key` is the upload's storage
+key). Outside the renderer:
 
 ```ts
 const value = await forms.upload({ formId: 101, field: "cv", file });

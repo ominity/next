@@ -70,30 +70,34 @@ function mergeNormalizers(input: Partial<FormsResponseNormalizers> | undefined):
   };
 }
 
-/** Uploads a file through the Channel API's presigned upload of a form's file field. */
+/**
+ * Uploads a file through the Channel API's presigned upload of a form's file field: `POST forms/{form}/uploads`, then
+ * the signed `PUT`. The answer is the field's value for the submission (`{ key, filename, mimeType, size }`; `url`
+ * is the stored file's address without the signature, for display).
+ */
 export async function uploadFormFile(client: ChannelClient, input: FormsUploadInput): Promise<FileFieldValue> {
   const filename = input.filename ?? input.file.name ?? "upload";
-  const contentType = input.file.type || "application/octet-stream";
+  const mimeType = input.file.type || "application/octet-stream";
   const upload = await formsOf(client).createUpload(input.formId, {
     field: input.field,
     filename,
-    contentType,
+    mimeType,
     size: input.file.size,
   });
   const response = await fetch(upload.url, {
-    method: upload.method ?? "PUT",
-    headers: { "Content-Type": contentType, ...(upload.headers ?? {}) },
+    method: upload.method,
+    headers: { "Content-Type": upload.mimeType, ...upload.headers },
     body: input.file,
   });
   if (!response.ok) {
     throw new FormsClientError("The file could not be uploaded.", { details: { status: response.status, field: input.field } });
   }
   return {
-    key: upload.token ?? "",
+    key: upload.key,
     url: upload.url.split("?")[0] ?? upload.url,
-    filename,
-    mimeType: contentType,
-    size: input.file.size,
+    filename: upload.filename,
+    mimeType: upload.mimeType,
+    size: upload.size,
   };
 }
 

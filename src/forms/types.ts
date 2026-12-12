@@ -152,7 +152,7 @@ export interface PhoneFieldValue {
 }
 
 export interface FileFieldValue {
-  /** The upload token of `POST forms/{form}/uploads` once uploaded; empty before. */
+  /** The storage key of `POST forms/{form}/uploads` once uploaded; empty before. */
   key: string;
   url: string;
   filename: string;
