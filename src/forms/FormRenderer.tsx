@@ -80,6 +80,7 @@ const STATEFUL_FIELDS: ReadonlySet<string> = new Set([
   "select",
   "multiselect",
   "checkbox",
+  "consent",
   "multicheckbox",
   "radio",
   "color",
@@ -103,6 +104,7 @@ const RENDERABLE_FIELDS: ReadonlySet<string> = new Set([
   "select",
   "multiselect",
   "checkbox",
+  "consent",
   "multicheckbox",
   "radio",
   "color",
@@ -1444,7 +1446,8 @@ const FormRenderer = <T,>({
       );
     }
 
-    if (field.type === "checkbox") {
+    // Consent renders as a checkbox; the platform subscribes the address to the field's topics when it is ticked.
+    if (field.type === "checkbox" || field.type === "consent") {
       return (
         <Controller
           key={field.id}

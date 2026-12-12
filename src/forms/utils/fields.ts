@@ -119,6 +119,9 @@ export const getDefaultValue = (
       return field.defaultValue ?? "";
     case "checkbox":
       return parseBoolean(field.defaultValue);
+    case "consent":
+      // Consent is given by ticking it, never by default.
+      return false;
     case "multiselect": {
       const defaults = parseMultipleValues(field.defaultValue);
       return defaults.length > 0 ? defaults : getDefaultOptionValues(field);
@@ -199,6 +202,7 @@ export const normalizeSubmissionData = (
         break;
       }
       case "checkbox":
+      case "consent":
         data[field.name] = Boolean(rawValue);
         break;
       case "multiselect":

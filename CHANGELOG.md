@@ -45,6 +45,8 @@ This version is built against local checkouts of `@ominity/api-typescript` 2.0 a
   `useCustomerTeam`, `usePayments`, `useMandates`, `useOminityPublicSdk`; `useCheckout().issuers`, `getOrder`,
   `listPayments`.
 - `createFormsClient().upload` and file uploads in `FormRenderer`.
+- Consent fields in `FormRenderer`: a checkbox that is never ticked in advance; when it is ticked, Ominity subscribes
+  the email address to the field's topics.
 - `CmsClient.resolveRoute` (`cms/routes/resolve`).
 
 ### Removed

@@ -44,3 +44,25 @@ test("normalizeOminityForms normalizes list payload", async () => {
   assert.equal(forms.length, 1);
   assert.equal(forms[0].title, "Contact us");
 });
+
+test("a consent field keeps its type, starts unticked and submits a boolean", async () => {
+  const { getDefaultValue, normalizeSubmissionData } = await import("../dist/forms/utils/fields.js");
+  const form = normalizeOminityForm({
+    id: 7,
+    name: "newsletter",
+    _embedded: {
+      formFields: [
+        { id: 1, formId: 7, type: "email", name: "email", label: "Email" },
+        { id: 2, formId: 7, type: "consent", name: "marketing", label: "Send me news", defaultValue: "1", options: { topics: ["news"] } },
+      ],
+    },
+  });
+  const consent = form._embedded.formFields[1];
+
+  assert.equal(consent.type, "consent");
+  assert.equal(getDefaultValue(consent, {}), false);
+  assert.deepEqual(normalizeSubmissionData({ email: "ann@northwind.example", marketing: "on" }, form._embedded.formFields), {
+    email: "ann@northwind.example",
+    marketing: true,
+  });
+});

@@ -15,6 +15,8 @@ export type FormFieldType =
   | "select"
   | "multiselect"
   | "checkbox"
+  /** A checkbox that subscribes the email address to marketing topics; never ticked in advance. */
+  | "consent"
   | "multicheckbox"
   | "radio"
   | "color"

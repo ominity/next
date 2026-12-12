@@ -18,6 +18,7 @@ const FORM_FIELD_TYPES: ReadonlySet<FormFieldType> = new Set([
   "select",
   "multiselect",
   "checkbox",
+  "consent",
   "multicheckbox",
   "radio",
   "color",
