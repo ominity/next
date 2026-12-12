@@ -8,13 +8,11 @@
 import { createCmsClient, createCmsLinkResolver, createRoutingConfig } from "@ominity/next/cms";
 
 export const cmsClient = createCmsClient({
-  sdk: {
-    serverURL: process.env.OMINITY_API_URL ?? "",
-    security: {
-      apiKey: process.env.OMINITY_API_KEY ?? "",
-    },
-    language: "en",
+  config: {
+    url: process.env.OMINITY_URL!,
+    publishableKey: process.env.OMINITY_PUBLISHABLE_KEY!,
   },
+  language: "en",
 });
 
 export const routing = createRoutingConfig({
@@ -146,18 +144,7 @@ export async function generateStaticParams() {
 
 ## Forms integration example
 
-### `app/api/forms/submit/route.ts`
-
-```ts
-import { createOminityFormSubmitHandler } from "@ominity/next/forms";
-
-const handler = createOminityFormSubmitHandler({
-  ominityApiKey: process.env.OMINITY_API_KEY ?? "",
-  ominityBaseUrl: process.env.OMINITY_API_URL,
-});
-
-export const POST = (request: Request) => handler(request);
-```
+No route of your own is needed: inside `OminityProvider` the renderer submits to the Channel API.
 
 ### `components/forms/ContactFormClient.tsx`
 
@@ -184,7 +171,6 @@ export function ContactFormClient({ form }: { form: any }) {
   return (
     <FormRenderer
       form={form}
-      submitUrl="/api/forms/submit"
       styled
       themeOverride={tailwindDefaultTheme}
       components={components}

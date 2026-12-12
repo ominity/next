@@ -4,9 +4,12 @@ The actions module removes repeated App Router plumbing while leaving each
 project in control of its routes, SDK operation, validation schema, and UI.
 It provides three server contexts:
 
-- `createOminityApiKeyAction` creates a server-only SDK client from the Ominity API key.
-- `createOminityUserAction` requires the encrypted user session and creates an OAuth SDK client.
-- `createOminityCustomerAction` also resolves a valid active membership and can check customer permissions.
+- `createOminityApiKeyAction` hands the action a server `ChannelClient` (the secret key when `OMINITY_SECRET_KEY` is
+  set, else the publishable key), forwarding the visitor's IP and user agent.
+- `createOminityUserAction` requires the encrypted session cookie and hands it a `ChannelClient` with the user's token.
+- `createOminityCustomerAction` also resolves the active customer (the `Ominity-Customer` request header, else the
+  `ominity_customer` cookie), checks the membership through `account/customers`, sends `Ominity-Customer`, and can
+  check customer permissions.
 
 Customer and admin permissions remain separate domains. Customer actions use
 the permission keys returned on the active role. A future admin action helper
@@ -25,12 +28,8 @@ import { z } from "zod";
 import { CUSTOMER_PERMISSIONS } from "@ominity/next/customer-accounts";
 import { createOminityCustomerAction } from "@ominity/next/actions/server";
 
-const config = {
-  ominityBaseUrl: process.env.OMINITY_API_URL,
-  authSessionSecret: process.env.OMINITY_AUTH_SESSION_SECRET,
-  siteUrl: process.env.NEXT_PUBLIC_SITE_URL,
-  nodeEnv: process.env.NODE_ENV,
-};
+// Optional: the OMINITY_* variables are the defaults.
+const config = { siteUrl: process.env.NEXT_PUBLIC_SITE_URL };
 
 const invitation = z.object({
   email: z.string().email().transform((email) => email.toLowerCase()),
@@ -50,12 +49,7 @@ export const POST = createOminityCustomerAction({
     message: "Could not create the invitation.",
   },
   execute({ sdk, customerId, input, idempotencyKey }) {
-    return sdk.commerce.customerUserInvitations.create({
-      customerId,
-      data: input.body,
-    }, idempotencyKey ? {
-      headers: { "Idempotency-Key": idempotencyKey },
-    } : undefined);
+    return sdk.commerce.customers.invitations.create(customerId, input.body, idempotencyKey ? { idempotencyKey } : undefined);
   },
 });
 ```
@@ -65,8 +59,8 @@ export const POST = createOminityCustomerAction({
 for resource-level rules:
 
 ```ts
-authorize({ userId, input }) {
-  return userId === input.params.userId;
+authorize({ session, input }) {
+  return session.userId === input.params.userId;
 }
 ```
 
@@ -126,11 +120,11 @@ throw new OminityActionHttpError(
 
 ## User and API-key actions
 
-`createOminityUserAction` exposes `sdk`, `session`, `user`, `userId`,
-`cookieStore`, and the resolved `language`. It is useful for account data that
-does not belong to one customer.
+`createOminityUserAction` exposes `sdk`, `session` and the resolved `language`. It is useful for account data that
+does not belong to one customer. An expired session answers 401; the browser's next call to the auth routes or the
+proxy refreshes it.
 
-`createOminityApiKeyAction` exposes a server-only API-key SDK and language. Use
+`createOminityApiKeyAction` exposes a server `ChannelClient` and language. Use
 it for controlled server routes such as public catalogue reads or operations
 with a project-owned authorization callback. Never accept an SDK operation or
 path from browser input; define the exact SDK call in `execute`.
@@ -148,7 +142,7 @@ idempotency keys, and throws `OminityActionError` for structured failures.
 ```ts
 import { requestOminityAction } from "@ominity/next/actions";
 
-const invitation = await requestOminityAction<CustomerUserInvitation>(
+const invitation = await requestOminityAction<CustomerInvitation>(
   "/api/team/invitations",
   {
     method: "POST",

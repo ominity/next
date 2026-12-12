@@ -1,200 +1,134 @@
-# The Ominity SDK in the browser
+# The Channel API SDK in Next.js
 
-`@ominity/next/sdk` lets client components use `@ominity/api-typescript` exactly as documented, the same way the PHP
-and Laravel packages expose their SDK: configure it once, then call any SDK method. New SDK endpoints are available as
-soon as the SDK is updated; nothing has to be added to this package.
+`@ominity/next` uses `ChannelClient` from `@ominity/api-typescript/channel` everywhere. Configure it once, then call
+any SDK method; new endpoints are available as soon as the SDK has them.
 
-This is also how the hooks in `@ominity/next/react` work: `useUser`, `useLoginActivity`, `useOrders`,
-`useInvoices`, `useSubscriptions` and `useAddresses` are SDK calls through this gateway and return the SDK's own
-models. Whatever has no dedicated hook, call the SDK directly with the hooks below.
+There are three kinds of client:
 
-The browser never holds a credential. Its SDK talks to a gateway route in your app, which checks the route against an
-allowlist and forwards it to Ominity with the signed-in user's OAuth access token from the encrypted, HttpOnly session
-cookie. The server API key never leaves the server.
+| Client | Where | Credentials |
+|---|---|---|
+| public | browser and server | the publishable key (`Ominity-Key: pk_…`) |
+| user | browser | none in the browser: calls go to `/api/ominity/*`, the proxy adds the user's token |
+| server | server only | the secret key when `OMINITY_SECRET_KEY` is set, else the publishable key; optionally a user's token |
 
 ```
-browser SDK ──▶ /api/ominity/v1/… (your app) ──▶ https://<tenant>/api/v1/…
-  no credentials     allowlist, membership check,     user access token,
-                     origin check, headers            channel, language, client IP
+browser ─ public client ───────────────────────────────▶ {OMINITY_URL}/api/channel/v1/…   (pk_…)
+browser ─ user client ─▶ /api/ominity/… (your app) ─────▶ {OMINITY_URL}/api/channel/v1/…   (pk_… + Bearer token)
+server  ─ server client ───────────────────────────────▶ {OMINITY_URL}/api/channel/v1/…   (sk_… or pk_…)
 ```
 
-## Add the gateway route
+## In client components
 
-`createOminityRouteHandlers` from `@ominity/next/routes` already serves the gateway at `/api/ominity`, together with
-every other package route; pass its options as `sdkGateway: { rules, denyRules, maxBodyBytes, membershipCacheSeconds }`,
-or `sdkGateway: false` to switch it off. On its own:
-
-```ts
-// app/api/ominity/[...path]/route.ts
-import { createOminitySdkGatewayRouteHandlers } from "@ominity/next/sdk/server";
-
-export const { GET, POST, PATCH, PUT, DELETE } = createOminitySdkGatewayRouteHandlers({
-  ominityBaseUrl: process.env.OMINITY_API_URL,
-  channelId: process.env.OMINITY_CHANNEL_ID,
-  authSessionSecret: process.env.OMINITY_AUTH_SESSION_SECRET,
-  siteUrl: process.env.NEXT_PUBLIC_SITE_URL,
-  nodeEnv: process.env.NODE_ENV,
-});
-```
-
-The config extends the auth route config, so pass the same session secret and cookie name as your auth routes.
-
-For every request the gateway:
-
-- only accepts paths matching an allowed rule (403 `ROUTE_NOT_ALLOWED` otherwise);
-- requires a signed-in user for `user` rules (401 `UNAUTHENTICATED`). An expired session is treated as signed out,
-  like the auth `me` route;
-- checks `{self}` against the session's user (403 `USER_ACCESS_DENIED`);
-- confirms through Ominity that the user belongs to each `{customer}` in the path, cached for 60 seconds per access
-  token (403 `CUSTOMER_ACCESS_DENIED`). The Ominity API then checks the user's customer permissions itself;
-- refuses cross-site writes (403 `INVALID_ORIGIN`) and bodies over 1 MiB (413 `PAYLOAD_TOO_LARGE`);
-- sends only `Accept`, `Content-Type`, `Idempotency-Key`, the resolved language, the configured channel, the client IP
-  and the credential. Browser cookies and any `Authorization` header are dropped;
-- returns the status and body unchanged with `Cache-Control: private, no-store`, keeping only `Content-Type`,
-  `Content-Disposition`, `Deprecation`, `Sunset` and `Retry-After`.
-
-Gateway refusals use the Ominity API's error shape, so the SDK raises them like any API error.
-
-### Allowed routes
-
-Rules match the path after the API version. `{self}` is the signed-in user's id, `{customer}` a customer the user
-belongs to, `*` one segment and `**` one or more segments.
-
-| Default rule | Methods |
-|---|---|
-| `me` | `GET` |
-| `users/{self}` | `GET`, `PATCH` |
-| `users/{self}/**` (except `users/{self}/token`) | all |
-| `commerce/customers/{customer}` | `GET`, `PATCH` |
-| `commerce/customers/{customer}/**` | all |
-| `commerce/customers/users/permissions`, `…/users/roles[/*]` | `GET` |
-
-Everything a customer does in their own account is covered, including endpoints added to the SDK later, e.g. the
-subscription plan changes and cancellation. Store-wide routes such as `commerce/orders` or `commerce/invoices` are
-not, because they are admin routes.
-
-Extend the defaults by spreading them:
-
-```ts
-import {
-  OMINITY_SDK_GATEWAY_DEFAULT_RULES,
-  createOminitySdkGatewayRouteHandlers,
-} from "@ominity/next/sdk/server";
-
-createOminitySdkGatewayRouteHandlers({
-  ...config,
-  ominityApiKey: process.env.OMINITY_API_KEY,
-  rules: [
-    ...OMINITY_SDK_GATEWAY_DEFAULT_RULES,
-    { path: "commerce/products", methods: ["GET"], access: "public" },
-    { path: "commerce/products/*", methods: ["GET"], access: "public" },
-  ],
-});
-```
-
-A `public` rule also serves anonymous visitors, using the server API key for them. Only use it for data every visitor
-may see, and keep it to `GET`: the API key has admin rights. Rules containing `{self}` or `{customer}` always need a
-signed-in user. `denyRules` (default `OMINITY_SDK_GATEWAY_DEFAULT_DENY_RULES`) are checked before `rules`.
-
-Other options: `basePath` (default `/api/ominity`), `maxBodyBytes`, `membershipCacheSeconds`, `resolveLanguage`, and
-`resolveSession` to supply the access token from a custom auth setup.
-
-## Use the SDK in client components
-
-`useOminitySdk()` returns the plain SDK. It uses `/api/ominity` on the current origin; `OminityProvider` takes the
-browser SDK options (`basePath`, `origin`, `language`, `timeoutMs`, `retryConfig`, `fetch`) as `sdk`:
+`OminityProvider` (or `OminitySdkProvider` from `@ominity/next/sdk/react` on its own) creates the public and user
+clients from `NEXT_PUBLIC_OMINITY_URL` and `NEXT_PUBLIC_OMINITY_PUBLISHABLE_KEY`, or its `config` prop, with the
+page's `language`, `currency` and the preview token of a storefront preview.
 
 ```tsx
-"use client";
-
-import { OminityProvider } from "@ominity/next/react";
-
-export function Providers({ children }: { children: React.ReactNode }) {
-  return <OminityProvider sdk={{ basePath: "/api/ominity" }}>{children}</OminityProvider>;
-}
+const publicSdk = useOminityPublicSdk(); // ChannelClient with the publishable key
+const userSdk = useOminitySdk();         // ChannelClient through the proxy
+const { forCustomer } = useOminityClients();
+const customerSdk = forCustomer(42);     // the user client with Ominity-Customer: 42
 ```
 
-The hooks are exported from `@ominity/next/react` and `@ominity/next/sdk/react`. `OminitySdkProvider` from
-`@ominity/next/sdk/react` provides only the SDK, for apps that do not use `OminityProvider`, and can take your own
-instance as `sdk`. Outside React, `createOminityBrowserSdk(options)` from `@ominity/next/sdk` creates the same
-instance.
+Outside React: `createOminityPublicClient({ config })` and `createOminityUserClient({ config, origin })` from
+`@ominity/next/sdk`.
 
 ### Queries
 
-`useOminitySdkQuery(loader, { key })` loads data with `loading`, `ready`, `error` and `refresh`. It reloads when `key`
-changes (compared by value), cancels the superseded request when you pass `signal` to the SDK call, and never returns
-data loaded for a previous key.
+`useOminitySdkQuery(loader, { key, client })` loads data with `loading`, `ready`, `error` and `refresh`. It reloads
+when `key` changes (compared by value), cancels the superseded request through `signal`, and never returns data
+loaded for a previous key. `client` is `"user"` (default), `"public"` or a `ChannelClient`.
 
 ```tsx
 const subscription = useOminitySdkQuery(
-  (sdk, { signal }) => sdk.commerce.customerSubscriptions.get({ customerId, id }, { signal }),
+  (sdk, { signal }) => sdk.subscriptions.get(customerId, id, undefined, { signal }),
   { key: [customerId, id] },
+);
+
+const product = useOminitySdkQuery(
+  (sdk, { signal }) => sdk.commerce.products.get(productId, { include: "offers" }, { signal }),
+  { key: [productId], client: "public" },
 );
 ```
 
 ### Paginated lists
 
-`useOminitySdkPaginatedQuery` passes `page` and `limit` to the loader and returns `items`, `page`, `count`,
-`totalPages`, `hasNext`, `hasPrevious`, `setPage`, `next`, `previous`, `loadMore` and `refresh`. While the next page
-loads, the current one stays shown.
+`useOminitySdkPaginatedQuery` passes `page` and `limit` (at most 100) to a loader that returns the SDK's `Page`, and
+returns `items`, `page`, `count`, `totalPages`, `hasNext`, `hasPrevious`, `setPage`, `next`, `previous`, `loadMore` and
+`refresh`. While the next page loads, the current one stays shown.
 
 ```tsx
 const orders = useOminitySdkPaginatedQuery(
-  (sdk, { page, limit, signal }) => sdk.commerce.customerOrders.list(
-    { customerId, page, limit, sort: "-createdAt" },
-    { signal },
-  ),
+  (sdk, { page, limit, signal }) => sdk.commerce.customers.orders(customerId, { page, limit, sort: "-createdAt" }, { signal }),
   { key: [customerId], pageSize: 25 },
 );
-
 // mode: "append" adds each page to `items` for "load more" lists, with `loadingMore` while it loads.
 ```
 
 ### Mutations
 
-`useOminitySdkMutation(action, { onSuccess, onError })` returns `execute`, `pending`, `data`, `error` and `reset`.
+`useOminitySdkMutation(action, { onSuccess, onError, client })` returns `execute`, `pending`, `data`, `error` and
+`reset`.
 
 ```tsx
-const quote = useOminitySdkMutation((sdk, toOfferId: number) =>
-  sdk.commerce.customerSubscriptions.quoteChange({ customerId, subscriptionId, data: { toOfferId } }));
-
-await quote.execute(12);
+const rename = useOminitySdkMutation((sdk, name: string) => sdk.account.update({ firstName: name }));
+await rename.execute("Jamie");
 ```
 
 ### The active customer
 
-Inside `OminityProvider`, the customer variants insert the active customer ID, wait until it is known,
-reload after an account switch without showing the previous customer's data, and can require customer permissions
-as an early UI check.
+`useOminityCustomerSdkQuery`, `useOminityCustomerSdkPaginatedQuery` and `useOminityCustomerSdkMutation` add
+`Ominity-Customer` and the active `customerId`, wait until it is known, reload after an account switch without showing
+the previous customer's data, and can require customer permissions as an early UI check (`permission`). See
+[customer accounts](customer-accounts.md).
 
-```tsx
-import {
-  CUSTOMER_PERMISSIONS,
-  useOminityCustomerSdkMutation,
-  useOminityCustomerSdkPaginatedQuery,
-  useOminityCustomerSdkQuery,
-} from "@ominity/next/react";
+## The proxy
 
-const subscriptions = useOminityCustomerSdkPaginatedQuery(
-  (sdk, { customerId, page, limit, signal }) =>
-    sdk.commerce.customerSubscriptions.list({ customerId, page, limit, include: "product" }, { signal }),
-  { permission: CUSTOMER_PERMISSIONS.subscriptionsView },
-);
+`createOminityRouteHandlers` serves it at `/api/ominity/*`. On its own:
 
-const transitions = useOminityCustomerSdkQuery(
-  (sdk, { customerId, signal }) =>
-    sdk.commerce.customerSubscriptions.listTransitions({ customerId, subscriptionId }, { signal }),
-  { key: [subscriptionId] },
-);
+```ts
+// app/api/ominity/[...path]/route.ts
+import { createOminityProxyRouteHandlers } from "@ominity/next/sdk/server";
 
-const quoteCancellation = useOminityCustomerSdkMutation((sdk, subscriptionId: number, { customerId }) =>
-  sdk.commerce.customerSubscriptions.cancel({ customerId, subscriptionId }));
+export const { GET, POST, PUT, PATCH, DELETE } = createOminityProxyRouteHandlers();
 ```
+
+For every request the proxy:
+
+- forwards to `{OMINITY_URL}/api/channel/v1/<path>` with the publishable key, never the secret key;
+- adds `Authorization: Bearer <access token>` from the session cookie when the user is signed in, refreshing it shortly
+  before it expires;
+- forwards only `Accept`, `Accept-Language`, `Content-Type`, `Idempotency-Key`, `If-Match`, `If-None-Match`,
+  `Ominity-Currency`, `Ominity-Customer`, `Ominity-Cart-Token` and `Ominity-Preview`; browser cookies and any
+  `Authorization` header are dropped;
+- refuses cross-site requests (403), paths with `.`/`..` or backslashes (404), other methods (405) and bodies over
+  1 MiB (413);
+- answers with `Cache-Control: private, no-store`, keeping the content, rate-limit, preview, execution and request-id
+  headers, and points the answer's API links at the site, so following them (`page.nextPage()`) goes through the
+  proxy too;
+- clears the session cookie when Ominity refuses the token (401), except for a preview that ended;
+- answers 502/504 without details when Ominity cannot be reached.
+
+The proxy adds no authorization of its own: Ominity checks the user and, with `Ominity-Customer`, the membership and
+permissions on every call.
+
+## On the server
+
+```ts
+import { createOminityServerClient } from "@ominity/next/sdk/server";
+
+const client = createOminityServerClient({ request, language: "en" });
+```
+
+Options: `config`, `request` (forwards the visitor's IP and user agent), `publishable: true` (use the publishable key
+even when a secret key is set), `accessToken`, `customer`, `language`, `currency`, `cartToken`, `preview`, `modules`,
+`timeoutMs`, `retries`. One base client per configuration is kept; the request context (token, language, visitor) is added with `withContext`.
+`getOminityUserClient()` from `@ominity/next/auth/server` returns one with the signed-in user's token.
 
 ## Errors
 
-Hooks report errors as `OminityActionError` (`status`, `code`, `fields`, `isValidationError`, …).
-`toOminitySdkError(error)` from `@ominity/next/sdk` does the same for direct SDK calls. `code` is the API's
-machine-readable reason when it sends one, such as `subscription.next_period_locked`; otherwise it follows the status
-(`UNAUTHENTICATED`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATION_FAILED`, …) or names the gateway refusal
-(`ROUTE_NOT_ALLOWED`, `CUSTOMER_ACCESS_DENIED`, …). Network failures have status `0`.
+Hooks report errors as `OminityActionError` (`status`, `code`, `message`, `details.fields`, `retryAfter`,
+`details.executionId`). `toOminitySdkError(error)` from `@ominity/next/sdk` does the same for direct SDK calls, and
+`toOminityErrorResponse(error)` turns one into a route answer (5xx with a generic message). `code` is the Channel
+API's code (`validation_failed`, `subscription.next_period_locked`, ...); network failures have status `0` and code
+`request_failed`, a cancelled call `aborted`.

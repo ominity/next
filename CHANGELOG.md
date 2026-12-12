@@ -1,0 +1,55 @@
+# Changelog
+
+## 3.0.0 (unreleased)
+
+Storefronts now run on the Channel API (`/api/channel/v1`). See [`docs/migration-3.0.md`](docs/migration-3.0.md)
+for every change and how to upgrade.
+
+### Release note
+
+This version is built against local checkouts of `@ominity/api-typescript` 2.0 and `@ominity/api-module-forms` 2.0
+(the `file:` links in `pnpm.overrides`). Remove the overrides, depend on the published `^2.0.0` releases and refresh
+`pnpm-lock.yaml` before publishing; CI cannot install the `file:` links.
+
+### Changed
+
+- Settings come from `OMINITY_URL`, `OMINITY_PUBLISHABLE_KEY` (and their `NEXT_PUBLIC_` variants),
+  `OMINITY_SECRET_KEY` (optional, server only), `OMINITY_STOREFRONT_CLIENT_ID` and `OMINITY_SESSION_SECRET`. No
+  client secret and no channel id.
+- The browser calls the Channel API directly with the publishable key for CMS reads, the cart, checkout, payment
+  methods, forms and tracking.
+- Calls that need the signed-in user go through a token-attaching proxy, `/api/ominity/*` → `/api/channel/v1/*`,
+  which replaces the SDK gateway and its allow-list.
+- Sign-in: password with MFA, email code, passkey, sign-up with email verification, password reset, and hosted and
+  social sign-in with PKCE. Tokens are kept in an encrypted HttpOnly cookie and refreshed on the server; sign-out
+  revokes them.
+- The cart token is kept in the `ominity_cart` cookie and sent as `Ominity-Cart-Token`; checkout is idempotent;
+  payments, issuers and shipping methods come from the Channel API.
+- Customer accounts, teams, orders, invoices, payments, mandates, subscriptions and addresses use the Channel API's
+  account and customer routes with `Ominity-Customer`.
+- Forms submit to `forms/{form}/submissions` and upload files through `forms/{form}/uploads`.
+- Tracking posts `tracking/events` from the browser.
+- Storefront previews use `prv_…` tokens, verified by `GET preview` and sent as `Ominity-Preview`.
+- All models are those of `@ominity/api-typescript/channel`.
+
+### Added
+
+- `readOminityConfig`, `createOminityServerClient`, `createOminityPublicClient`, `createOminityUserClient`,
+  `getOminitySession`, `getOminityUserClient`.
+- `useAuth().hostedSignInUrl`, `resendVerification`, `confirmEmailVerification`; `useUser().changePassword`;
+  `useCustomerTeam`, `usePayments`, `useMandates`, `useOminityPublicSdk`; `useCheckout().issuers`, `getOrder`,
+  `listPayments`.
+- `createFormsClient().upload` and file uploads in `FormRenderer`.
+- `CmsClient.resolveRoute` (`cms/routes/resolve`).
+
+### Removed
+
+- The SDK gateway, and the commerce, customer-accounts, forms and tracking route handlers.
+- `@ominity/next/commerce/server`, `@ominity/next/customer-accounts/server`, `@ominity/next/tracking/proxy` and
+  `@ominity/next/auth/proxy`.
+- The legacy auth client (`createAuthClient`) and its token helpers, `createOminitySdkCache`, `withoutRetries`,
+  `createCustomerAccountsClient`, `FormsClient.getForms`, subscription pausing and transitions.
+
+### Development
+
+- CI runs on pnpm: `pnpm install --frozen-lockfile`, lint, typecheck and test.

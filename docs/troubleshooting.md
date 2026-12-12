@@ -145,8 +145,9 @@ Cause: missing submit route or missing API credentials.
 
 Fix:
 
-- verify `/api/forms/submit` route is wired with `createOminityFormSubmitHandler`
-- verify `OMINITY_API_KEY` / API base URL env vars
+- verify `FormRenderer` is inside `OminityProvider`, or gets a `client` or a `submitUrl`
+- verify `NEXT_PUBLIC_OMINITY_URL` / `NEXT_PUBLIC_OMINITY_PUBLISHABLE_KEY`, and that the site's origin is an allowed
+  origin of the channel (the browser calls the Channel API directly)
 - if using reCAPTCHA, verify form field options expose a valid site key and backend verification is configured in Ominity CMS
 
 ### Forms render but custom UI is ignored
@@ -159,15 +160,14 @@ Fix:
 - pass the result via `components` prop on `FormRenderer`
 - ensure prop signatures are compatible with standard HTML input props
 
-### Auth session cookie cannot be read
+### Signed out after every request
 
-Cause: signed cookie secret mismatch or missing `sessionSecret`.
+Cause: `OMINITY_SESSION_SECRET` is missing or changed, so the session cookie cannot be decrypted.
 
 Fix:
 
-- use the same `sessionSecret` for both write/read paths
-- ensure secret length is at least 32 characters
-- if using unsigned cookies for local testing, set `allowUnsigned: true` explicitly
+- set `OMINITY_SESSION_SECRET` (at least 32 characters) and keep it stable across deployments and instances
+- production refuses to sign in without it; development warns and uses a fixed secret
 
 ### `useAuth must be used inside OminityProvider`
 
@@ -176,41 +176,44 @@ Cause: a hook from `@ominity/next/react` renders outside the provider.
 Fix:
 
 - render `OminityProvider` once, in a client component around the whole app (usually the root layout)
-- `@ominity/next/auth/react` and `@ominity/next/commerce/react` no longer exist in 2.0; see
-  [`docs/migration-2.0.md`](migration-2.0.md)
 
-### Account or gateway requests return 401 right after signing in
+### `OminityProvider needs config`
 
-Cause: the user has MFA. Until `verifyMfa` or `verifyRecoveryCode` completes, the session is pending and every
-server route treats the browser as signed out.
+Cause: neither `config` nor `NEXT_PUBLIC_OMINITY_URL` and `NEXT_PUBLIC_OMINITY_PUBLISHABLE_KEY` are set.
+
+Fix: set both variables (they are inlined at build time) or pass `config={{ url, publishableKey }}`.
+
+### Account requests return 401 right after signing in
+
+Cause: the user has MFA. Until `verifyMfa` or `verifyRecoveryCode` completes, nobody is signed in.
 
 Fix:
 
 - check `useAuth().status === "mfa_required"` after `signIn` and show the MFA step
-- set `auth.socialLoginMfaPath` so social sign-ins of MFA users land on the MFA page
+- set `auth.mfaPath` so hosted and social sign-ins that still need MFA land on the MFA page
 
-### Cart, checkout or account requests return 403 `INVALID_ORIGIN`
+### Sign-in or proxy requests return 403 `cross_site_request`
 
-Cause: the request's `Origin` does not match `siteUrl`.
+Cause: the request's `Origin` does not match `siteUrl` (or the request's own origin).
 
-Fix:
+Fix: set `siteUrl` to the origin the site is opened on, including the port in development.
 
-- set `siteUrl` to the origin the site is opened on, including the port in development
+### Browser calls to the Channel API fail with a CORS error
+
+Cause: the site's origin is not an allowed origin of the channel's publishable key.
+
+Fix: add the origin (including the port in development) to the channel's allowed origins in Ominity.
+
+### Hosted or social sign-in ends on `?authError=...`
+
+- `invalid_state`, `sign_in_expired`: the flow cookie was missing or older than ten minutes; start again
+- `invalid_client`, `invalid_grant`: check `OMINITY_STOREFRONT_CLIENT_ID` and that `{site}/api/auth/callback` is an
+  allowed redirect URI of the storefront client
 
 ### A promotion code "does nothing"
 
 Ominity drops unknown or inapplicable codes instead of refusing them. `applyPromotionCode` detects this and rejects
-with `code: "PROMOTION_CODE_NOT_APPLIED"` (status 422); show that error to the shopper.
-
-### OAuth2 or MFA calls fail unexpectedly
-
-Cause: wrong API credentials, channel, or auth context for protected endpoints.
-
-Fix:
-
-- verify SDK `security` configuration (API key / bearer security)
-- verify endpoint context (`/oauth2/*` vs `/users/*`)
-- enable auth debug logs on `createAuthClient({ debug: { enabled: true } })`
+with `code: "promotion_code_not_applied"` (status 422); show that error to the shopper.
 
 ## Typed errors
 
@@ -221,6 +224,5 @@ Primary error classes:
 - `CmsRouteResolutionError`
 - `CmsRegistryError`
 - `CmsRenderError`
-- `AuthClientError`
 
 All include consistent `code` values for observability and alerting.

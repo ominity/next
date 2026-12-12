@@ -1,273 +1,122 @@
 # Customer accounts and teams
 
-A signed-in user belongs to one or more customer accounts: the SDK's `CustomerUser` memberships, each with its
-`customer`, role and permissions. A consumer with one personal account and a business user with several work the
-same way. `OminityProvider` loads the memberships and keeps one of them active; the hooks in `@ominity/next/react`
-read the active account's data through the SDK gateway with the user's own token:
+A signed-in user belongs to one or more customer accounts (`GET account/customers`). A consumer with one personal
+account and a business user with several work the same way. `OminityProvider` loads them and keeps one active; the
+hooks read the active account's data through the `/api/ominity/*` proxy with the user's token and the
+`Ominity-Customer` header:
 
 - `useCustomer`, `usePermission`, `<Can>`: the active account and permission checks;
-- `useOrders`, `useInvoices`, `useSubscriptions`, `useSubscription`, `useAddresses`: its resources;
-- `useOminityCustomerAccounts`: team members, invitations and roles.
+- `useOrders`, `useInvoices`, `usePayments`, `useMandates`, `useSubscriptions`, `useSubscription`, `useAddresses`: its
+  resources;
+- `useCustomerTeam`: members, invitations and roles.
 
-Everything they return is an `@ominity/api-typescript` model (`CustomerUser`, `Customer`, `Order`, `Invoice`,
-`Subscription`, `SubscriptionChange`, `Address`, …). Anything without a hook is the SDK itself, see
+Everything they return is an `@ominity/api-typescript/channel` model (`Customer`, `Order`, `Invoice`, `Subscription`,
+`SubscriptionChange`, `Address`, ...). Anything without a hook is the SDK itself, see
 [below](#anything-else-the-sdk).
 
 ## Setup
 
-The customer-account routes are part of `createOminityRouteHandlers` (see the
-[README](../README.md#one-route-file-for-every-server-route)). Their options sit at the top level of the config:
-
-| Option | |
-| --- | --- |
-| `activeCustomerCookieName`, `activeCustomerCookieMaxAgeSeconds` | The active-account cookie |
-| `invitationAcceptPath` | Invitation page on `siteUrl`. Defaults to `/account/invitations/{token}` |
-| `resolveInvitationAcceptUrl({ request, customerId, email })` | Builds the invitation link, e.g. per locale |
-
-Pass `customerAccounts: false` to switch the routes off. On the browser side, `OminityProvider` takes
-`customerAccounts={{ teamPageSize, autoLoadTeam, clientOptions }}`: the team page size (default 100, at most 250),
-whether to load the team when the active membership has `commerce.users.view` (default `true`), and the client's
-`basePath` (default `/api/customer-accounts`).
-
-The active customer id is stored in an HttpOnly, `SameSite=Lax` cookie. It is only a preference: switching validates
-the membership through Ominity, a stale selection is dropped, and Ominity authorizes every request again with the
-user's access token. The browser never sends a customer id that the server trusts.
-
-The routes below `/api/customer-accounts`:
-
-| Method | Path | Behavior |
-| --- | --- | --- |
-| `GET` | `/` | Memberships and the active account |
-| `POST` | `switch` | Switch the active account |
-| `POST` | `accounts` | Create a customer account owned by the user (`{ name, type? }`) and switch to it |
-| `GET` | `members`, `roles`, `permissions` | Team members, assignable roles, translated permission metadata |
-| `PATCH/DELETE` | `members/{userId}` | Assign a role, remove a member |
-| `GET/POST` | `invitations` | List or create (and email) invitations |
-| `GET/DELETE` | `invitations/{id}` | Load or revoke an invitation |
-| `POST` | `invitations/inspect`, `invitations/accept` | Inspect a token (public), accept as the signed-in user |
-
-The routes for `customer`, `addresses`, `groups`, `mandates`, `payments`, `orders`, `invoices` and `subscriptions`
-still exist for the deprecated resource clients on `useOminityCustomerAccounts().client`. The hooks below use the
-SDK instead.
+Nothing beyond `OminityProvider` and the routes of the [README](../README.md#quick-start). The active customer id is
+kept in the `ominity_customer` cookie (`customerCookieName` on the provider). It is only a preference: Ominity checks
+the membership on every call.
 
 ## `useCustomer`
 
 | Member | |
 | --- | --- |
-| `ready`, `loading`, `error` | First load; later reloads and switches; the last failure |
-| `memberships` | Every `CustomerUser` of the user |
-| `membership`, `customer`, `customerId` | The active membership, its `Customer` and id |
-| `switchTo(customerId)`, `refresh()` | |
-| `create({ name, type? })` | Create a customer account owned by the user and switch to it. Needs the channel's self-service accounts setting and a verified email; one account unless the channel allows multiple |
-| `can(permission)`, `canAll(required)`, `canAny(required)` | Permission checks on the active membership |
-
-```tsx
-"use client";
-
-import { useCustomer } from "@ominity/next/react";
-
-export function AccountSwitcher() {
-  const accounts = useCustomer();
-  if (!accounts.ready || accounts.memberships.length < 2) return null;
-
-  return (
-    <select
-      value={accounts.customerId ?? ""}
-      disabled={accounts.loading}
-      onChange={(event) => void accounts.switchTo(Number(event.target.value))}
-    >
-      {accounts.memberships.map((membership) => (
-        <option key={membership.customerId} value={membership.customerId}>
-          {membership.customer?.name ?? `Account ${membership.customerId}`}
-        </option>
-      ))}
-    </select>
-  );
-}
-```
-
-Switching clears the previous account's data; the account hooks reload for the new one and never show data loaded for
-the previous account.
+| `ready`, `loading`, `error` | first load; later reloads and switches; the last failure |
+| `memberships` | every `CustomerMembership` of the user: `{ customerId, customer, isOwner, role, permissions }` |
+| `membership`, `customer`, `customerId` | the active one |
+| `switchTo(customerId)`, `refresh()`, `create({ name, type? })` | |
+| `can(permission)`, `canAll(permissions)`, `canAny(permissions)` | permission checks |
 
 ## Permissions
 
-`usePermission(required, mode?)` and `<Can permission={…} mode? fallback?>` check the active membership. Owners have
-every permission; for other members the role is the source of truth. These checks shape the UI only: Ominity checks
-every request itself.
-
 ```tsx
-import { CUSTOMER_PERMISSIONS, Can } from "@ominity/next/react";
+import { Can, CUSTOMER_PERMISSIONS, usePermission } from "@ominity/next/react";
 
-<Can permission={CUSTOMER_PERMISSIONS.usersManage} fallback={<p>Ask an owner to invite colleagues.</p>}>
-  <InviteForm />
+const canManageTeam = usePermission(CUSTOMER_PERMISSIONS.usersManage);
+
+<Can permission={CUSTOMER_PERMISSIONS.ordersView} fallback={<p>No access.</p>}>
+  <Orders />
 </Can>
 ```
 
-`CUSTOMER_PERMISSIONS` holds the standard keys (`customerView`, `customerManage`, `addressesView`,
-`addressesManage`, `usersView`, `usersManage`, `ordersView`, `ordersPlace`, `invoicesView`, `paymentsView`,
-`paymentsManage`, `subscriptionsView`, `subscriptionsManage`, `mandatesView`, `mandatesManage`). Any other registered
-permission string works too.
+`CUSTOMER_PERMISSIONS` holds the names: `commerce.customer.view`/`.manage`, `commerce.customer.users.view`/`.manage`,
+`commerce.addresses.*`, `commerce.orders.view`/`.place`/`.manage`, `commerce.invoices.view`,
+`commerce.payments.view`/`.manage`, `commerce.mandates.view`/`.manage`, `subscriptions.view`/`.manage`.
 
-## Orders, invoices and addresses
+Owners can do everything. When Ominity does not say which permissions a membership has, the checks allow the action
+and Ominity decides; the UI checks are a convenience, never the authorization.
 
-`useOrders` and `useInvoices` return the paginated query result of
-[`useOminitySdkPaginatedQuery`](sdk.md#paginated-lists) (`items`, `count`, `hasNext`, `loadMore`, …). They take its
-options plus `sort` (default `-createdAt`), `include` and `filter`, and only load when the active membership has the matching view permission.
+## Orders, invoices, payments and mandates
 
 ```tsx
-"use client";
+const orders = useOrders({ pageSize: 10 });
+orders.items; orders.next(); await orders.cancel(order.id); await orders.payments(order.id);
 
-import { useInvoices } from "@ominity/next/react";
+const invoices = useInvoices();
+await invoices.download(invoice); // saves the PDF
+const pdf = await invoices.downloadPdf(invoice.id); // ArrayBuffer
 
-export function Invoices() {
-  const invoices = useInvoices({ pageSize: 10, mode: "append" });
-
-  return (
-    <>
-      {invoices.items.map((invoice) => (
-        <button key={invoice.id} disabled={invoices.pending} onClick={() => void invoices.download(invoice)}>
-          {invoice.number} (PDF)
-        </button>
-      ))}
-      {invoices.hasNext && <button onClick={invoices.loadMore}>Show more</button>}
-    </>
-  );
-}
+const mandates = useMandates();
+await mandates.revoke(mandate.id);
 ```
 
-- `useOrders()` adds `get(id, include?)`.
-- `useInvoices()` adds `get(id)`, `downloadPdf(id)` (bytes), `download(invoice)` (saves `{number}.pdf`), `pending`
-  and `actionError`.
-- `useAddresses()` returns `addresses`, `loading`, `ready`, `error`, `refresh`, `pending`, `actionError` and
-  `create(data)`, `update(id, data)`, `remove(id)`, with SDK `AddressInput` and `AddressUpdateInput`.
+Lists are paginated like `useOminitySdkPaginatedQuery` (`items`, `page`, `next`, `previous`, `loadMore`, `refresh`).
 
 ## Subscriptions
 
-`useSubscriptions(options)` lists the active account's subscriptions (including `product` and `interval` by default);
-`useSubscription(id)` loads one as `subscription`. Both have the same actions, which follow the API's quote-then-confirm
-flow and reload the subscription afterwards:
-
-| Action | |
-| --- | --- |
-| `transitions(subscriptionId)` | Plans it can change to (`SubscriptionTransition`), each with its price |
-| `quoteChange(subscriptionId, toOfferId, timing?)` | Prices an upgrade or downgrade; returns a `SubscriptionChange` |
-| `confirmChange(subscriptionId, quoteId)` | Confirms the quote before its `quoteExpiresAt` |
-| `withdrawChange(subscriptionId, changeId)` | Withdraws a scheduled change, or an unpaid immediate upgrade |
-| `quoteCancellation(subscriptionId, timing?)` | Quotes the cancellation: date, notice period, minimum term |
-| `confirmCancellation(subscriptionId, quoteId)` | |
-| `revokeCancellation(subscriptionId)` | Keeps a subscription whose cancellation is scheduled |
-| `setPaused(subscriptionId, paused)` | |
-
-`timing` is `"immediate"` or `"period_end"`; without it the API's policy decides. `pending` and `actionError` cover the
-actions.
-
 ```tsx
-"use client";
+const subscriptions = useSubscriptions();
+const options = await subscriptions.options(subscription.id);
+const quote = await subscriptions.quoteChange(subscription.id, { offerId: 12 });
+await subscriptions.confirmChange(subscription.id, quote.id);
+await subscriptions.withdrawChange(subscription.id, change.id);
 
-import type { SubscriptionChange } from "@ominity/api-typescript/models";
-import { useSubscription } from "@ominity/next/react";
-import { useState } from "react";
-
-export function CancelSubscription({ id }: { id: number }) {
-  const { subscription, quoteCancellation, confirmCancellation, pending } = useSubscription(id);
-  const [quote, setQuote] = useState<SubscriptionChange | null>(null);
-  if (!subscription) return null;
-
-  return quote ? (
-    <div>
-      <p>Ends on {quote.effectiveAt}. {quote.warnings.join(", ")}</p>
-      <button disabled={pending} onClick={() => void confirmCancellation(id, quote.id)}>Confirm</button>
-    </div>
-  ) : (
-    <button disabled={pending} onClick={async () => setQuote(await quoteCancellation(id))}>Cancel subscription</button>
-  );
-}
+const cancellation = await subscriptions.quoteCancellation(subscription.id, "period_end");
+await subscriptions.confirmCancellation(subscription.id, cancellation.id);
+await subscriptions.revokeCancellation(subscription.id);
 ```
 
-## Anything else: the SDK
+Changes and cancellations are quoted first; confirming sends the quote's id. `useSubscription(id)` reads one.
 
-Payments, mandates, customer groups, the customer itself and every endpoint added to the SDK later are available
-through the customer SDK hooks, with the active customer filled in:
+## Addresses
 
-```tsx
-import { CUSTOMER_PERMISSIONS, useCustomer, useOminityCustomerSdkQuery, useOminitySdk } from "@ominity/next/react";
-
-const payments = useOminityCustomerSdkQuery(
-  (sdk, { customerId, signal }) => sdk.commerce.customerPayments.list({ customerId, limit: 10 }, { signal }),
-  { permission: CUSTOMER_PERMISSIONS.paymentsView },
-);
-
-const sdk = useOminitySdk();
-const { customerId } = useCustomer();
-await sdk.commerce.customers.update({ id: customerId as number, data: { name: "Acme Ltd" } });
-```
-
-See [`docs/sdk.md`](sdk.md) for the query, paginated query and mutation hooks.
+`useAddresses()`: `addresses`, `create(input)`, `update(id, input)`, `remove(id)`, `refresh()`.
 
 ## Team and invitations
 
-`useOminityCustomerAccounts()` (also exported from `@ominity/next/react`) holds the team of the active account:
-`members`, `invitations`, `roles` and `permissionCatalog` (SDK `Paginated<CustomerUser>`, …), `teamLoading` and
-`teamErrors` per resource, and the actions `loadMembers`, `loadInvitations`, `loadRoles`, `loadPermissions`,
-`refreshTeam`, `createInvitation`, `updateMemberRole`, `removeMember` and `revokeInvitation`.
-
 ```tsx
-"use client";
+const team = useCustomerTeam();
 
-import { CUSTOMER_PERMISSIONS, Can, useOminityCustomerAccounts } from "@ominity/next/react";
-
-export function Team() {
-  const accounts = useOminityCustomerAccounts();
-  const roleId = accounts.roles?.items.find((role) => role.isAssignable)?.id ?? 0;
-
-  return (
-    <section>
-      {accounts.members?.items.map((member) => (
-        <p key={member.userId}>{member.firstName} {member.lastName} · {member.role?.name}</p>
-      ))}
-      <Can permission={CUSTOMER_PERMISSIONS.usersManage}>
-        <button
-          disabled={accounts.isMutationPending("invite")}
-          onClick={() => void accounts.createInvitation({ email: "colleague@example.com", roleId })}
-        >
-          Invite
-        </button>
-      </Can>
-    </section>
-  );
-}
+team.members; team.invitations; team.roles;
+await team.invite({ email: "new.colleague@example.test", roleId: 3 });
+await team.updateMemberRole({ userId: 9, roleId: 4 });
+await team.removeMember(9);
+await team.revokeInvitation(invitation.id);
 ```
 
-`isMutationPending(key)` takes `switch`, `invite`, `accept-invitation`, `member:{userId}:role`,
-`member:{userId}:remove` or `invitation:{id}:revoke`. Failures are `CustomerAccountsError`s with `status`, `code` and
-validation details.
-
-The roles endpoint lists the roles assignable in the channel; an empty channel selection means every assignable role.
-Managing the role catalogue itself is an admin task and not exposed here.
+`canView`/`canManage` follow `commerce.customer.users.view`/`.manage`.
 
 ### Accepting an invitation
 
-Inspection is public, so an invitation page can show the customer, role, expiry and whether an account must be
-created. Acceptance always needs the normal signed-in session.
+The invitation email links to a page of the site with the token. Show it with `inspectInvitation(token)` (public,
+`GET auth/invitations/{token}`) and accept as the signed-in user with `acceptInvitation(token)`, both on
+`useOminityCustomerAccounts()`. Accepting makes the new customer the active one.
+
+## Anything else: the SDK
 
 ```tsx
-const accounts = useOminityCustomerAccounts();
-const invitation = await accounts.inspectInvitation(token);
+import { useOminityCustomerSdkQuery } from "@ominity/next/react";
 
-const result = invitation.requiresAccountCreation
-  ? await accounts.registerAndAcceptInvitation(token, { firstName, lastName, email: invitation.email, password })
-  : await accounts.signInAndAcceptInvitation(token, { email: invitation.email, password });
-
-if (result.status === "requires-mfa") {
-  // Complete MFA with useAuth().verifyMfa, then call accounts.acceptInvitation(token).
-}
-if (result.status === "requires-verification") {
-  // Ominity emailed result.email a code: verify it with useAuth().verifyEmailCode, then accept the invitation.
-}
+const groups = useOminityCustomerSdkQuery(
+  (sdk, { customerId, signal }) => sdk.commerce.customers.groups(customerId, { signal }),
+);
 ```
 
-The result is `accepted` (with the new `membership`), `requires-mfa` (with the `methods`), `requires-verification`
-(the account has to confirm its email first, as every password sign-up does by default; with the `email` and
-`resendAvailableAt`) or `requires-sign-in`. Both
-helpers check the submitted email first and Ominity checks the signed-in user's email again on acceptance. There is no
-invitation-specific signup endpoint.
+`useOminityCustomerSdkQuery`, `useOminityCustomerSdkPaginatedQuery` and `useOminityCustomerSdkMutation` hand the loader
+a `ChannelClient` with the user's token and `Ominity-Customer`, plus the active `customerId`. They wait while no
+customer is active.
+
+On the server, `createOminityCustomerAction` (see [actions](actions.md)) does the same for a route of your own.

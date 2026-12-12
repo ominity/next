@@ -1,14 +1,12 @@
-# Forms Module Guide
+# Forms
 
-`@ominity/next/forms` ports the Ominity forms module used in `lounge-depot.com` into this reusable package.
+`@ominity/next/forms` renders Ominity forms and submits them straight to the Channel API with the publishable key:
 
-It gives you:
+- `FormRenderer`, a client form renderer (react-hook-form) with themes and component overrides (shadcn-friendly)
+- `createFormsClient`, to read a form with its fields and submit or upload outside the renderer
+- typed normalization of the form payload
 
-- a production-ready client form renderer
-- a server-side submission handler for App Router route handlers
-- typed normalization for form payloads
-- optional adapter-based integration for `@ominity/api-module-forms`
-- theme and component override APIs (including shadcn-friendly mapping)
+It needs `@ominity/api-module-forms` 2.0 and `react-hook-form`.
 
 ## What to import
 
@@ -16,26 +14,37 @@ It gives you:
 import {
   FormRenderer,
   createFormsClient,
-  createOminityFormSubmitHandler,
   createShadcnFormComponents,
   tailwindDefaultTheme,
 } from "@ominity/next/forms";
 ```
 
-## Rendering forms in Client Components
+## Reading a form
 
-`FormRenderer` is a Client Component and should be nested where interactivity is needed.
+```ts
+// server component
+import { createFormsClient } from "@ominity/next/forms";
+
+const forms = createFormsClient({
+  config: { url: process.env.OMINITY_URL!, publishableKey: process.env.OMINITY_PUBLISHABLE_KEY! },
+});
+const form = await forms.getFormById({ formId: 101, locale: "nl-BE", preview: previewToken });
+```
+
+`GET forms/{form}?include=fields`; `null` when the form does not exist. Pass `client` instead of `config` to reuse a
+`ChannelClient` (the forms module is added when missing).
+
+## Rendering forms in Client Components
 
 ```tsx
 "use client";
 
 import { FormRenderer } from "@ominity/next/forms";
 
-export function ContactFormClient({ form }: { form: any }) {
+export function ContactFormClient({ form }: { form: OminityForm }) {
   return (
     <FormRenderer
       form={form}
-      submitUrl="/api/forms/submit"
       styled
       defaultPhoneCountry="BE"
       onSubmitSuccess={() => {
@@ -46,87 +55,34 @@ export function ContactFormClient({ form }: { form: any }) {
 }
 ```
 
-This keeps your page/server route SSG/ISR/SSR compatible while isolating form interactivity to a client boundary.
+The page stays SSG/ISR/SSR-compatible; only the form is a client boundary.
 
 When your form payload includes a `recaptcha` field with options, `FormRenderer` can auto-configure the client-side reCAPTCHA integration from that field (`provider`, `siteKey`, `version`, `scriptUrl`, `clientApiNamespace`, `expectedAction`). Score-based `v3` remains hidden, while `v2_checkbox` renders as a normal field with label/helper/error support.
 
-## Server submit route
+## Submitting
+
+Inside `OminityProvider` the renderer submits with the provider's public client:
+`POST forms/{form}/submissions` with `{ data, recaptchaToken }`. A filled honeypot field stops the submission in the
+browser; Ominity checks the captcha, sees the visitor's IP and user agent directly, and answers validation errors per field, which the renderer shows.
+
+- `client`: a `ChannelClient` to submit with, outside `OminityProvider`.
+- `submitUrl`: an endpoint of your own instead of the Channel API. It receives
+  `{ formId, userId, data, recaptchaToken, honeypotFields }` as JSON and answers `{ error }` on failure.
+
+### File uploads
+
+A file field keeps the chosen file until submit. The renderer then asks for an upload with
+`POST forms/{form}/uploads` (`{ field, filename, contentType, size }`), sends the file to the presigned URL it
+answers, and submits the field as `{ key: <upload token>, url, filename, mimeType, size }`. Outside the renderer:
 
 ```ts
-import { createOminityFormSubmitHandler } from "@ominity/next/forms";
-
-const submitHandler = createOminityFormSubmitHandler({
-  ominityApiKey: process.env.OMINITY_API_KEY ?? "",
-  ominityBaseUrl: process.env.OMINITY_API_URL,
-});
-
-export const POST = (request: Request) => submitHandler(request);
+const value = await forms.upload({ formId: 101, field: "cv", file });
 ```
 
-If you want the package to own most of the route logic, use the higher-level route factories instead:
+## Adapters
 
-```ts
-import {
-  createOminityFormSubmissionUpdateRouteHandler,
-  createOminityFormSubmitRouteHandler,
-  createOminityFormUploadPresignRouteHandler,
-} from "@ominity/next/forms";
-
-export const POST = createOminityFormSubmitRouteHandler({
-  ominityApiKey: process.env.OMINITY_API_KEY,
-  ominityBaseUrl: process.env.OMINITY_API_URL,
-  formsValidateFormId: true,
-});
-
-export const PATCH = createOminityFormSubmissionUpdateRouteHandler({
-  ominityApiKey: process.env.OMINITY_API_KEY,
-  ominityBaseUrl: process.env.OMINITY_API_URL,
-});
-
-export const POST_UPLOAD = createOminityFormUploadPresignRouteHandler({
-  ominityApiKey: process.env.OMINITY_API_KEY,
-  ominityBaseUrl: process.env.OMINITY_API_URL,
-  siteUrl: process.env.NEXT_PUBLIC_SITE_URL,
-});
-```
-
-What this handler does:
-
-- validates request shape
-- optionally verifies reCAPTCHA (only when `recaptchaSecret` is configured in the route handler)
-- strips honeypot fields
-- enriches metadata (`ip_address`, `user_agent`, `referrer`, locale)
-- forwards normalized submissions to Ominity Forms API
-
-## Optional SDK-module adapter strategy
-
-If you use `@ominity/api-module-forms`, keep this package decoupled by injecting adapters.
-
-### Read operations
-
-```ts
-const formsClient = createFormsClient({
-  adapter: {
-    async getFormById(input) {
-      // call your SDK module here
-      return sdkForms.getFormById(input.formId, input.include);
-    },
-  },
-});
-```
-
-### Submit operations
-
-```ts
-const submitHandler = createOminityFormSubmitHandler({
-  ominityApiKey: process.env.OMINITY_API_KEY ?? "",
-  forwardSubmission: async ({ payload }) => {
-    // call SDK module instead of direct HTTP forward
-    const result = await sdkForms.createSubmission(payload);
-    return { status: 201, body: result };
-  },
-});
-```
+`createFormsClient({ adapter: { getFormById, submit } })` replaces the Channel API calls, for forms kept elsewhere or
+in tests. `normalizers` overrides how a form payload is normalized.
 
 ## shadcn component integration
 

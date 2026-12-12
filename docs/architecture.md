@@ -4,47 +4,46 @@
 
 ## Layers
 
-1. **CMS layer (`src/cms`)**
-   - wraps `@ominity/api-typescript`
-   - fetches pages/routes/menus/locales/channel
-   - normalizes unstable API payloads into stable internal models
-   - merges channel language/country/default configuration into locale output
-   - provides routing and locale utilities
-   - provides CMS-focused metadata helpers
+Everything talks to the Channel API (`{OMINITY_URL}/api/channel/v1`) through `ChannelClient` from
+`@ominity/api-typescript/channel`. The browser calls it directly with the publishable key; only calls that need the
+signed-in user's token go through the site's proxy.
 
-2. **Rendering layer (`src/cms/rendering`)**
-   - accepts project component registry
-   - centralizes recursive render logic
-   - handles nested component values in fields and child trees
-   - keeps fallback behavior configurable
+1. **Configuration (`src/config.ts`)**
+   - `readOminityConfig()` reads `OMINITY_URL`, `OMINITY_PUBLISHABLE_KEY`, `OMINITY_SECRET_KEY`,
+     `OMINITY_STOREFRONT_CLIENT_ID` and `OMINITY_SESSION_SECRET`
 
-3. **Next integration layer (`src/next`)**
-   - route param resolution helpers
-   - page fetch helpers based on route resolution
-   - static params and sitemap helpers
-   - draft-mode utilities
+2. **CMS layer (`src/cms`)**
+   - pages, routes, route resolution, menus and the channel (languages, countries, currencies) through `ChannelClient`
+   - normalizes API payloads into stable internal models
+   - routing, locale and metadata utilities
 
-4. **Forms layer (`src/forms`)**
-   - reusable client form renderer for Ominity form definitions
-   - submission handler for App Router API routes
-   - form response normalization + optional adapter-based SDK integration
-   - theme + component override surfaces (shadcn-friendly)
+3. **Rendering layer (`src/cms/rendering`)**
+   - project component registry and recursive rendering of nested component trees
 
-5. **Commerce/Auth/Customer accounts (`src/commerce`, `src/auth`, `src/customer-accounts`)**
-   - server-side cart, checkout and order-payment routes on top of the SDK, with same-origin mutation checks
-   - auth routes with an encrypted HttpOnly session, MFA, password reset and social login
-   - customer account context, switching, team and invitation routes
-   - SDK-backed auth client for OAuth2, MFA, recovery codes, password reset, OAuth accounts, and user customers
-   - pricing, routing and money helpers and commerce events; no local commerce models
+4. **Next integration layer (`src/next`)**
+   - route param resolution, page fetching, static params, sitemaps
+   - storefront previews (draft mode with `Ominity-Preview`)
+   - visitor tracking straight to `tracking/events`
 
-6. **SDK gateway (`src/sdk`)**
-   - the browser SDK (`@ominity/api-typescript` without credentials) and its React query hooks
-   - the gateway route that forwards allowlisted SDK calls with the signed-in user's token
+5. **Forms layer (`src/forms`)**
+   - client form renderer; submissions and uploads straight to the Channel API
 
-7. **Browser hooks and routes (`src/react`, `src/routes`)**
-   - `OminityProvider` and the hooks (`useAuth`, `useUser`, `useCustomer`, `useCart`, `useCheckout`, `useOrders`, …),
+6. **SDK clients and proxy (`src/sdk`)**
+   - public, user and server `ChannelClient`s and their React hooks
+   - the token-attaching proxy `/api/ominity/*` → `/api/channel/v1/*`
+
+7. **Auth (`src/auth`)**
+   - sign-in routes (password with MFA, email code, passkey, sign-up, hosted and social sign-in with PKCE)
+   - the encrypted HttpOnly session cookie and its refresh
+
+8. **Commerce and customer accounts (`src/commerce`, `src/customer-accounts`)**
+   - the cart token cookie, pricing, routing and money helpers, commerce events
+   - memberships, permissions, teams
+
+9. **Browser hooks and routes (`src/react`, `src/routes`)**
+   - `OminityProvider` and the hooks (`useAuth`, `useUser`, `useCustomer`, `useCart`, `useCheckout`, `useOrders`, ...),
      all returning SDK models
-   - `createOminityRouteHandlers`, one App Router catch-all for every package route
+   - `createOminityRouteHandlers`, one App Router catch-all for the auth routes, the proxy, previews and the Dev Tool
 
 ## Design principles
 
