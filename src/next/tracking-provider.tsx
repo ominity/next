@@ -268,19 +268,21 @@ function enqueueEvent(
   writeQueue(queueKey, nextQueue);
 }
 
-/** The body of `POST tracking/events`: the event's name, the visitor and the page, with the metadata as properties. */
+/**
+ * The body of `POST tracking/events`: the event, when it happened (now by default), the visitor (a UUID) and the
+ * page, with the metadata. The signed-in user is not sent: the browser calls with the publishable key only.
+ */
 export function channelTrackingEventBody(payload: TrackEventRequest): Record<string, unknown> {
   const timestamp = payload.timestamp instanceof Date ? payload.timestamp.toISOString() : payload.timestamp;
   return {
-    name: payload.event,
+    event: payload.event,
+    timestamp: timestamp || new Date().toISOString(),
     ...(payload.visitorId ? { visitorId: payload.visitorId } : {}),
     ...(payload.url ? { url: payload.url } : {}),
     ...(payload.title ? { title: payload.title } : {}),
     ...(payload.referrer ? { referrer: payload.referrer } : {}),
     ...(payload.utm && Object.keys(payload.utm).length > 0 ? { utm: payload.utm } : {}),
-    ...(timestamp ? { occurredAt: timestamp } : {}),
-    ...(typeof payload.userId === "number" ? { userId: payload.userId } : {}),
-    properties: payload.metadata ?? {},
+    ...(payload.metadata && Object.keys(payload.metadata).length > 0 ? { metadata: payload.metadata } : {}),
   };
 }
 

@@ -568,9 +568,15 @@ export function normalizeRoutes(input: unknown): ReadonlyArray<CmsRoute> {
   ): CmsRoute => {
     const locale = normalizeLocaleCode(asString(routeInput.locale) ?? "en");
     const path = resolveRouteLikePath(routeInput);
-    const translations = normalizeRouteTranslations(
-      routeInput.routes ?? routeInput.translations ?? routeInput.localized_paths,
-    );
+    // `alternates` of the Channel API's route resource: the same page in the other languages (locale → route).
+    const translations = {
+      ...normalizeRouteTranslations(
+        routeInput.routes ?? routeInput.alternates ?? routeInput.translations ?? routeInput.localized_paths,
+      ),
+    };
+    if (isRecord(routeInput.alternates) && Object.keys(translations).length > 0 && !(locale in translations)) {
+      translations[locale] = path;
+    }
     const pageId = withDefaultId(
       "page",
       fallbackId,

@@ -38,3 +38,21 @@ test("resolveRoute asks the Channel API which resource a path belongs to", async
   assert.equal(api.calls[0].url.searchParams.get("path"), "/en/products/pro");
   assert.ok(route);
 });
+
+test("resolveRoute reads the route's slug, its alternates and the embedded page id", async (t) => {
+  const api = fakeChannelApi({
+    "GET cms/routes/resolve": () => hal({
+      resource: "route",
+      name: "page",
+      locale: "nl",
+      parameters: { id: 12, slug: "over-ons" },
+      alternates: { en: { name: "page", locale: "en", parameters: { id: 12, slug: "about-us" } } },
+      _embedded: { page: { resource: "page", id: 12 } },
+    }),
+  });
+  t.after(api.restore);
+  const route = await createCmsClient({ config }).resolveRoute({ path: "/nl/over-ons" });
+  assert.equal(route.pageId, "12");
+  assert.equal(route.path, "/over-ons");
+  assert.deepEqual(route.translations, { en: "/about-us", nl: "/over-ons" });
+});

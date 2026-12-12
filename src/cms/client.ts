@@ -437,7 +437,11 @@ export function createCmsClient(options: CmsClientOptions): CmsClient {
       if (!isRecord(payload)) {
         return null;
       }
-      const route = isRecord(payload.route) ? { ...payload.route, ...(payload.page ? { page: payload.page } : {}) } : payload;
+      // The route resource, with the page in `_embedded.page`.
+      const embeddedPage = isRecord(payload._embedded) ? payload._embedded.page : undefined;
+      const route = isRecord(payload.route)
+        ? { ...payload.route, ...(payload.page ? { page: payload.page } : {}) }
+        : { ...payload, ...(embeddedPage !== undefined ? { page: embeddedPage } : {}) };
       return normalizers.routes({ _embedded: { routes: [route] } })[0] ?? null;
     },
 
