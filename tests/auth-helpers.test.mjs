@@ -1,22 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { HTTPClient } from "@ominity/api-typescript";
-import { NextRequest } from "next/server";
-
 import { OminityActionError } from "../dist/actions/index.js";
-import { createAuthClient, pathWithReturnTo, safeReturnTo } from "../dist/auth/index.js";
-import {
-  createOminityAuthLoginRouteHandler,
-  listOminitySocialProviders,
-  redirectIfOminitySignedIn,
-} from "../dist/auth/server/index.js";
-import { handleOminitySocialLoginRedirect } from "../dist/next/auth-proxy.js";
+import { pathWithReturnTo, safeReturnTo } from "../dist/auth/index.js";
+import { createOminityAuthRouteHandlers, listOminitySocialProviders, redirectIfOminitySignedIn } from "../dist/auth/server/index.js";
 import { passkeyErrorCode, readEmailCodeLink } from "../dist/react/index.js";
-import { OMINITY_NO_RETRIES, withoutRetries } from "../dist/sdk/index.js";
+import { resetOminityServerClients } from "../dist/sdk/server/index.js";
+import { account, fakeChannelApi, hal, setCookies, testConfig, tokens } from "./fixtures/channel-api.mjs";
 
-const SECRET = "s".repeat(40);
-const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/hal+json" } });
 
 test("safeReturnTo only lets paths on this site through", () => {
   assert.equal(safeReturnTo("/account?tab=security#passkeys"), "/account?tab=security#passkeys");
@@ -56,86 +47,41 @@ test("OminityActionError.retryAfter reads Ominity's wait in whole seconds", () =
   assert.equal(new OminityActionError("x", 429, "RATE_LIMITED", { retryAfter: -1 }).retryAfter, undefined);
 });
 
-test("withoutRetries keeps a caller's own retry policy", () => {
-  assert.deepEqual(withoutRetries(), OMINITY_NO_RETRIES);
-  assert.deepEqual(withoutRetries({ timeoutMs: 5 }), { timeoutMs: 5, ...OMINITY_NO_RETRIES });
-  const own = { retries: { strategy: "backoff" } };
-  assert.equal(withoutRetries(own), own);
-});
-
-test("code checks, code sends and one-time grants reach Ominity once, even on a server error", async () => {
-  const calls = [];
-  const fetcher = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    calls.push(`${request.method} ${new URL(request.url).pathname}`);
-    return new Response(JSON.stringify({ status: 503, title: "Service Unavailable" }), { status: 503, headers: { "Content-Type": "application/json" } });
-  };
-  const client = createAuthClient({ sdk: { serverURL: "https://tenant.ominity.test/api", httpClient: new HTTPClient({ fetcher }) } });
-
-  await assert.rejects(client.validateUserMfaCode({ userId: 7, method: "authenticator", code: "123456" }));
-  await assert.rejects(client.sendUserMfaCode({ userId: 7, method: "email" }));
-  await assert.rejects(client.validateUserRecoveryCode({ userId: 7, code: "ABC-123" }));
-  await assert.rejects(client.disableUserMfaMethod({ userId: 7, method: "email", code: "123456" }));
-  await assert.rejects(client.regenerateUserRecoveryCodes({ userId: 7, confirm: true, method: "email", code: "123456" }));
-  await assert.rejects(client.issueToken({ grantType: "password", username: "jamie@example.com", password: "x", clientId: "c", clientSecret: "s" }));
-
-  assert.equal(calls.length, 6, calls.join("\n"));
-});
-
-test("listOminitySocialProviders returns the enabled providers without secrets", async () => {
-  const fetcher = async () => json({
-    _embedded: {
-      socialproviders: [
-        { resource: "socialprovider", id: 4, provider: "google", name: "Google", icon: "", isEnabled: true, clientSecret: "secret", updatedAt: "2026-11-01T00:00:00Z", createdAt: "2026-11-01T00:00:00Z", _links: { self: { href: "https://tenant.ominity.test/api/v1/settings/socialproviders/4", type: "application/hal+json" } } },
-        { resource: "socialprovider", id: 5, provider: "github", name: "GitHub", icon: "", isEnabled: false, updatedAt: "2026-11-01T00:00:00Z", createdAt: "2026-11-01T00:00:00Z", _links: { self: { href: "https://tenant.ominity.test/api/v1/settings/socialproviders/5", type: "application/hal+json" } } },
-      ],
-    },
-    count: 2,
+test("listOminitySocialProviders returns the channel's providers with only their id, name and icon", async (t) => {
+  resetOminityServerClients();
+  const api = fakeChannelApi({
+    "GET auth/social-providers": () => hal({
+      _embedded: { social_providers: [{ resource: "social_provider", id: "google", name: "Google", icon: null, clientSecret: "never" }] },
+      count: 1,
+      _links: {},
+    }),
   });
-  const providers = await listOminitySocialProviders({
-    ominityBaseUrl: "https://tenant.ominity.test/api",
-    ominityApiKey: "key",
-    sdkHttpClient: new HTTPClient({ fetcher }),
-  });
-
-  assert.deepEqual(providers, [{ id: 4, provider: "google", name: "Google", icon: "", isEnabled: true }]);
+  t.after(api.restore);
+  const providers = await listOminitySocialProviders({ config: testConfig });
+  assert.deepEqual(providers, [{ id: "google", name: "Google", icon: null }]);
 });
 
-test("redirectIfOminitySignedIn sends signed-in visitors to a safe returnTo outside the auth pages", async () => {
+test("redirectIfOminitySignedIn sends signed-in visitors to a safe returnTo outside the auth pages", async (t) => {
+  resetOminityServerClients();
+  const api = fakeChannelApi({ "POST auth/token": () => hal(tokens("1")), "GET account": () => hal(account) });
+  t.after(api.restore);
   const values = new Map();
-  globalThis.__ominityTestCookies = {
-    get: (name) => (values.has(name) ? { value: values.get(name) } : undefined),
-    set: (name, value, options = {}) => (options.maxAge === 0 ? values.delete(name) : values.set(name, value)),
-  };
-  const fetcher = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const path = new URL(request.url).pathname;
-    if (path.includes("oauth")) return json({ token_type: "Bearer", expires_in: 3600, access_token: "a", refresh_token: "r" });
-    if (path === "/api/v1/me") return json({ resource: "user", id: 7, firstName: "Jamie", email: "jamie@example.com", isMfaEnabled: false });
-    if (path === "/api/v1/users/7/mfa-methods") return json({ _embedded: { user_mfa_methods: [] }, count: 0 });
-    return json({}, 404);
-  };
-  const config = {
-    ominityBaseUrl: "https://tenant.ominity.test/api",
-    authClientId: "client",
-    authClientSecret: "secret",
-    authSessionSecret: SECRET,
-    sdkHttpClient: new HTTPClient({ fetcher }),
-  };
+  globalThis.__ominityTestCookies = { get: (name) => (values.has(name) ? { value: values.get(name) } : undefined) };
+  t.after(() => { globalThis.__ominityTestCookies = undefined; });
 
-  await redirectIfOminitySignedIn(config, { returnTo: "/account" }); // Signed out: nothing happens.
+  await redirectIfOminitySignedIn({ config: testConfig, returnTo: "/account" }); // Signed out: nothing happens.
 
-  const login = await createOminityAuthLoginRouteHandler(config)(new Request("https://store.example.com/api/auth/login", {
+  const { POST } = createOminityAuthRouteHandlers({ config: testConfig, siteUrl: "https://store.example.test" });
+  const login = await POST(new Request("https://store.example.test/api/auth/login", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email: "jamie@example.com", password: "correct horse" }),
+    headers: { "Content-Type": "application/json", Origin: "https://store.example.test" },
+    body: JSON.stringify({ email: "jamie@example.test", password: "correct horse" }),
   }));
-  const body = await login.json();
-  assert.equal(body.status, "authenticated", JSON.stringify(body));
+  values.set("ominity_session", setCookies(login).ominity_session);
 
   const target = async (returnTo) => {
     try {
-      await redirectIfOminitySignedIn(config, { returnTo, home: "/dashboard" });
+      await redirectIfOminitySignedIn({ config: testConfig, returnTo, home: "/dashboard" });
     } catch (error) {
       return String(error.digest).split(";")[2];
     }
@@ -144,32 +90,4 @@ test("redirectIfOminitySignedIn sends signed-in visitors to a safe returnTo outs
   assert.equal(await target("/account"), "/account");
   assert.equal(await target("/auth/login"), "/dashboard");
   assert.equal(await target("//evil.example"), "/dashboard");
-  globalThis.__ominityTestCookies = undefined;
-});
-
-test("handleOminitySocialLoginRedirect strips the result from the URL and hands the error to the login page once", () => {
-  const options = { loginPath: "/auth/login" };
-
-  const success = handleOminitySocialLoginRedirect(new NextRequest("https://app.example.com/?socialLogin=success&socialProviderId=4&tab=x"), options);
-  assert.equal(success.status, 307);
-  assert.equal(success.headers.get("location"), "https://app.example.com/?tab=x");
-  assert.equal(success.cookies.get("ominity_social_error"), undefined);
-
-  const failed = handleOminitySocialLoginRedirect(new NextRequest("https://app.example.com/auth/login?socialLogin=error&socialError=SOCIAL_ACCOUNT_NOT_LINKED&socialProviderId=4"), options);
-  assert.equal(failed.headers.get("location"), "https://app.example.com/auth/login");
-  const cookie = failed.cookies.get("ominity_social_error");
-  assert.equal(cookie.value, "SOCIAL_ACCOUNT_NOT_LINKED");
-  assert.equal(cookie.httpOnly, true);
-  assert.equal(cookie.path, "/auth/login");
-
-  const injected = handleOminitySocialLoginRedirect(new NextRequest("https://app.example.com/auth/login?socialError=%3Cscript%3E"), options);
-  assert.equal(injected.cookies.get("ominity_social_error"), undefined);
-
-  const login = new NextRequest("https://app.example.com/auth/login", { headers: { cookie: "ominity_social_error=SOCIAL_ACCOUNT_NOT_LINKED" } });
-  const shown = handleOminitySocialLoginRedirect(login, options);
-  assert.equal(shown.headers.get("x-middleware-rewrite"), "https://app.example.com/auth/login?socialError=SOCIAL_ACCOUNT_NOT_LINKED");
-  assert.equal(shown.cookies.get("ominity_social_error").value, "");
-
-  assert.equal(handleOminitySocialLoginRedirect(new NextRequest("https://app.example.com/auth/login"), options), null);
-  assert.equal(handleOminitySocialLoginRedirect(new NextRequest("https://app.example.com/dashboard"), options), null);
 });

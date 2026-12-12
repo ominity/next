@@ -2,50 +2,34 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { createOminityRouteHandlers } from "../dist/routes/index.js";
+import { fakeChannelApi, hal, testConfig } from "./fixtures/channel-api.mjs";
 
 const SITE = "https://store.example.com";
 const request = (path, init) => new Request(`${SITE}${path}`, init);
 
-test("one catch-all serves every package route on its usual path", async () => {
-  const routes = createOminityRouteHandlers({
-    ominityBaseUrl: "https://tenant.ominity.test/api",
-    siteUrl: SITE,
-    devTool: true,
-  });
+test("one catch-all serves the auth routes, the proxy, previews and the dev tool", async (t) => {
+  const api = fakeChannelApi({ "GET channel": () => hal({ resource: "channel", id: 1 }) });
+  t.after(api.restore);
+  const routes = createOminityRouteHandlers({ config: testConfig, siteUrl: SITE, devTool: true });
 
-  const gateway = await routes.GET(request("/api/ominity/v1/commerce/orders"));
-  assert.equal(gateway.status, 403);
-  assert.equal((await gateway.json()).code, "ROUTE_NOT_ALLOWED");
+  const proxied = await routes.GET(request("/api/ominity/channel"));
+  assert.equal(proxied.status, 200);
+  assert.equal(api.calls[0].path, "channel");
 
-  const accounts = await routes.POST(request("/api/customer-accounts/switch", {
-    method: "POST",
-    headers: { Origin: "https://attacker.example" },
-    body: "{}",
-  }));
-  assert.equal(accounts.status, 403);
-  assert.equal((await accounts.json()).code, "INVALID_ORIGIN");
+  const crossSite = await routes.POST(request("/api/auth/login", { method: "POST", headers: { Origin: "https://attacker.example" }, body: "{}" }));
+  assert.equal(crossSite.status, 403);
 
-  const devTool = await routes.GET(request("/api/dev-tool/requests"));
-  assert.equal(devTool.status, 200);
-
-  const wrongMethod = await routes.GET(request("/api/auth/login"));
+  assert.equal((await routes.GET(request("/api/auth/me"))).status, 200);
+  assert.equal((await routes.GET(request("/api/dev-tool/requests"))).status, 200);
+  const wrongMethod = await routes.PUT(request("/api/auth/me", { method: "PUT" }));
   assert.equal(wrongMethod.status, 405);
-  assert.equal(wrongMethod.headers.get("allow"), "POST");
-
   assert.equal((await routes.GET(request("/api/unknown"))).status, 404);
   assert.equal((await routes.GET(request("/elsewhere/auth/me"))).status, 404);
 });
 
 test("features can be switched off and the base path moved", async () => {
-  const routes = createOminityRouteHandlers({
-    basePath: "/backend",
-    siteUrl: SITE,
-    sdkGateway: false,
-    customerAccounts: false,
-  });
-
-  assert.equal((await routes.GET(request("/backend/ominity/v1/me"))).status, 404);
-  assert.equal((await routes.POST(request("/backend/customer-accounts/switch", { method: "POST", body: "{}" }))).status, 404);
+  const routes = createOminityRouteHandlers({ basePath: "/backend", config: testConfig, siteUrl: SITE, proxy: false, auth: false });
+  assert.equal((await routes.GET(request("/backend/ominity/channel"))).status, 404);
+  assert.equal((await routes.GET(request("/backend/auth/me"))).status, 404);
   assert.equal((await routes.GET(request("/backend/dev-tool/requests"))).status, 404, "the dev tool is off unless enabled");
-  assert.equal((await routes.PUT(request("/backend/auth/me", { method: "PUT" }))).status, 405);
 });

@@ -8,11 +8,12 @@ import {
 } from "../dist/actions/index.js";
 import {
   createOminityAction,
+  createOminityCustomerAction,
   OminityActionHttpError,
 } from "../dist/actions/server/index.js";
-import {
-  resolveOminityActiveCustomerMembership,
-} from "../dist/customer-accounts/server/index.js";
+import { createOminitySession, sealOminitySession } from "../dist/auth/server/index.js";
+import { resetOminityServerClients } from "../dist/sdk/server/index.js";
+import { cookieHeader, fakeChannelApi, hal, testConfig } from "./fixtures/channel-api.mjs";
 
 function standardSchema(validate) {
   return {
@@ -242,50 +243,55 @@ test("request helper requires same-origin paths", async () => {
   );
 });
 
-test("active customer resolution replaces a stale cookie with a valid membership", async () => {
-  const values = new Map([["ominity_active_customer", "999"]]);
-  const writes = [];
-  const cookieStore = {
-    get(name) {
-      const value = values.get(name);
-      return typeof value === "string" ? { value } : undefined;
-    },
-    set(name, value, options) {
-      values.set(name, value);
-      writes.push({ name, value, options });
-    },
-  };
-  const membership = {
-    resource: "customer_user",
-    userId: 7,
-    customerId: 42,
-    roleId: 3,
-    isOwner: false,
-    permissions: ["commerce.orders.view"],
-    firstName: "Jamie",
-    lastName: "Doe",
-    email: "jamie@example.com",
-    updatedAt: "2026-09-13T00:00:00.000Z",
-    createdAt: "2026-09-13T00:00:00.000Z",
-  };
-  const sdk = {
-    users: {
-      customers: {
-        get: async () => {
-          throw { statusCode: 404 };
-        },
-        list: async () => ({ items: [membership] }),
+test("customer actions run for a customer the user belongs to, with the customer header and the permission check", async (t) => {
+  resetOminityServerClients();
+  const api = fakeChannelApi({
+    "GET account/customers": () => hal({
+      _embedded: {
+        customers: [
+          { resource: "customer", id: 42, type: "company", name: "Northwind Supplies BV", membership: { isOwner: false, role: { id: 3, name: "Buyer" }, permissions: ["commerce.orders.view"] } },
+        ],
       },
-    },
-  };
-
-  const result = await resolveOminityActiveCustomerMembership(
-    { nodeEnv: "development" },
-    { context: { cookieStore, userId: 7 }, sdk },
+      count: 1,
+      _links: {},
+    }),
+    "GET commerce/customers/42/orders": () => hal({ _embedded: { orders: [] }, count: 0, _links: {} }),
+  });
+  t.after(api.restore);
+  const session = await sealOminitySession(
+    createOminitySession({ access_token: "at_user", refresh_token: "rt", expires_in: 3600 }, 7),
+    testConfig.sessionSecret,
   );
+  const request = (customer) => new Request("https://store.example.test/api/orders", {
+    headers: { Cookie: cookieHeader({ ominity_session: session, ominity_customer: String(customer) }) },
+  });
 
-  assert.equal(result.customerId, 42);
-  assert.equal(result.membership, membership);
-  assert.equal(values.get("ominity_active_customer"), "42");
-  assert.deepEqual(writes.map((write) => write.value), ["", "42"]);
+  const orders = createOminityCustomerAction({
+    config: { config: testConfig },
+    method: "GET",
+    permission: "commerce.orders.view",
+    execute: async ({ sdk, customerId }) => {
+      const page = await sdk.commerce.customers.orders(customerId);
+      return { count: page.count, customerId };
+    },
+  });
+  const ok = await orders(request(42));
+  assert.equal(ok.status, 200, await ok.clone().text());
+  assert.deepEqual(await ok.json(), { count: 0, customerId: 42 });
+  const call = api.calls.find((entry) => entry.path === "commerce/customers/42/orders");
+  assert.equal(call.headers.get("authorization"), "Bearer at_user");
+  assert.equal(call.headers.get("ominity-customer"), "42");
+
+  assert.equal((await orders(request(999))).status, 403, "not a member");
+
+  const manage = createOminityCustomerAction({
+    config: { config: testConfig },
+    method: "GET",
+    permission: "commerce.customer.users.manage",
+    execute: async () => ({ ok: true }),
+  });
+  assert.equal((await manage(request(42))).status, 403, "missing permission");
+
+  const signedOut = await orders(new Request("https://store.example.test/api/orders"));
+  assert.equal(signedOut.status, 401);
 });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { toPublicAuthSession } from "../dist/auth/index.js";
+import { fakeChannelApi, hal, testConfig } from "./fixtures/channel-api.mjs";
 import { normalizeChannel, createRoutingConfig } from "../dist/cms/index.js";
 import { commerceMoneyCurrency, commerceMoneyValue } from "../dist/commerce/index.js";
 import {
@@ -10,26 +10,6 @@ import {
   buildSitemapXml,
 } from "../dist/seo/index.js";
 import { createOminitySiteSupport } from "../dist/next/index.js";
-
-test("public auth sessions never expose OAuth credentials", () => {
-  const session = toPublicAuthSession({
-    accessToken: "access-secret",
-    refreshToken: "refresh-secret",
-    tokenType: "Bearer",
-    expiresAt: "2030-01-01T00:00:00.000Z",
-    userId: 42,
-    email: "person@example.com",
-  });
-
-  assert.deepEqual(session, {
-    expiresAt: "2030-01-01T00:00:00.000Z",
-    userId: 42,
-    email: "person@example.com",
-  });
-  assert.equal(Object.hasOwn(session, "accessToken"), false);
-  assert.equal(Object.hasOwn(session, "refreshToken"), false);
-  assert.equal(Object.hasOwn(session, "tokenType"), false);
-});
 
 test("money helpers read SDK amounts without re-modelling them", () => {
   assert.equal(commerceMoneyValue({ value: "108.25", currency: "usd" }), 108.25);
@@ -50,65 +30,52 @@ test("channel normalization accepts numeric SDK channel and language ids", () =>
   assert.equal(channel.languages[0]?.code, "nl-BE");
 });
 
-test("site support uses active current-channel languages as locale source of truth", async () => {
-  const originalFetch = globalThis.fetch;
-  const requests = [];
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const path = new URL(request.url).pathname;
-    requests.push(path);
-    if (path !== "/api/v1/channels/current") return new Response(null, { status: 404 });
-    return Response.json({
-      resource: "channel",
-      id: 12,
-      identifier: "web",
-      name: "Website",
-      defaultLanguage: { code: "nl-BE" },
-      defaultCountry: { code: "BE" },
-      languages: [
-        { id: 1, code: "nl", name: "Nederlands", isActive: true, locale: { code: "nl-BE" } },
-        { id: 2, code: "en", name: "English", isActive: true },
-        { id: 3, code: "fr", name: "Français", isActive: false },
-      ],
-      countries: [
-        { code: "BE", name: "Belgium", currency: "EUR", isEnabled: true },
-        { code: "FR", name: "France", currency: "EUR", isEnabled: false },
-      ],
-      currencies: [],
-    }, { headers: { "Content-Type": "application/hal+json" } });
-  };
+test("site support uses the channel's languages as the locale source of truth", async (t) => {
+  const list = (key, items) => () => hal({ _embedded: { [key]: items }, count: items.length, _links: {} });
+  const api = fakeChannelApi({
+    "GET channel": () => hal({ resource: "channel", id: 12, identifier: "web", name: "Website", domains: [] }),
+    "GET channel/languages": list("languages", [
+      { resource: "language", code: "nl-BE", name: "Nederlands", isDefault: true },
+      { resource: "language", code: "en", name: "English", isDefault: false },
+    ]),
+    "GET channel/countries": list("countries", [{ resource: "country", code: "BE", name: "Belgium", currency: "EUR", language: "nl" }]),
+    "GET channel/currencies": list("currencies", [{ resource: "currency", code: "EUR", name: "Euro", isDefault: true }]),
+  });
+  t.after(api.restore);
 
-  try {
-    const support = createOminitySiteSupport({
-      getConfig: () => ({
-        apiUrl: "https://tenant.ominity.test/api",
-        apiKey: "server-api-key",
-        localeSegmentStrategy: "language",
-        canonicalRedirectPolicy: "if-not-canonical",
-        stringLinkStrategy: "passthrough",
-        trailingSlash: false,
-        basePath: "",
-      }),
-    });
+  const support = createOminitySiteSupport({
+    getConfig: () => ({
+      url: testConfig.url,
+      publishableKey: testConfig.publishableKey,
+      localeSegmentStrategy: "language",
+      canonicalRedirectPolicy: "if-not-canonical",
+      stringLinkStrategy: "passthrough",
+      trailingSlash: false,
+      basePath: "",
+    }),
+  });
 
-    const locales = await support.getSupportedLocales();
-    assert.deepEqual(locales.map((locale) => locale.code), ["nl-BE", "en"]);
-    assert.equal(locales.find((locale) => locale.code === "nl-BE")?.default, true);
+  const locales = await support.getSupportedLocales();
+  assert.deepEqual(locales.map((locale) => locale.code), ["nl-BE", "en"]);
+  assert.equal(locales.find((locale) => locale.code === "nl-BE")?.default, true);
 
-    const channelContext = await support.getChannelContext();
-    assert.deepEqual(channelContext.countries, ["BE"]);
-    assert.equal(channelContext.defaultCountry, "BE");
+  const channelContext = await support.getChannelContext();
+  assert.deepEqual(channelContext.countries, ["BE"]);
+  assert.equal(channelContext.defaultCountry, "BE");
 
-    const channel = await support.getDevToolChannelInfo();
-    assert.equal(channel.id, "12");
-    assert.equal(channel.name, "Website");
-    assert.equal(channel.source, "detected");
-    assert.equal(channel.defaultLocale, "nl-BE");
-    assert.deepEqual(channel.locales.map((locale) => locale.code), ["nl-BE", "en"]);
-    assert.deepEqual(requests, ["/api/v1/channels/current"], "the channel is the only locale source, fetched once");
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  const channel = await support.getDevToolChannelInfo();
+  assert.equal(channel.id, "12");
+  assert.equal(channel.name, "Website");
+  assert.equal(channel.source, "detected");
+  assert.equal(channel.defaultLocale, "nl-BE");
+  assert.deepEqual(channel.locales.map((locale) => locale.code), ["nl-BE", "en"]);
+  assert.deepEqual(
+    [...new Set(api.calls.map((call) => call.path))].sort(),
+    ["channel", "channel/countries", "channel/currencies", "channel/languages"],
+    "the channel is the only locale source",
+  );
+  assert.equal(api.calls.length, 4, "fetched once");
+  assert.ok(api.calls.every((call) => call.headers.get("ominity-key") === "pk_test_123"));
 });
 
 test("CMS sitemap emits the configured channel locales and shared XML", () => {

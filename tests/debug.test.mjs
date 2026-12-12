@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { SDK_VERSION } from "@ominity/api-typescript";
+import { SDK_VERSION } from "@ominity/api-typescript/channel";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { OminityDevToolLogo } from "../dist/debug/OminityDevToolLogo.js";
@@ -72,8 +72,8 @@ test("Dev Tool supplies package metadata and actionable configuration health", a
     runtime: "Browser",
     nextVersion: "16.2.9",
     requiredEnvironment: [
-      { name: "OMINITY_API_URL", value: "https://example.ominity.test/api" },
-      { name: "OMINITY_API_KEY", value: "" },
+      { name: "OMINITY_URL", value: "https://example.ominity.test" },
+      { name: "OMINITY_PUBLISHABLE_KEY", value: "" },
     ],
     unsafeWarnings: ["Example warning", "Example warning"],
   });
@@ -83,7 +83,7 @@ test("Dev Tool supplies package metadata and actionable configuration health", a
   assert.equal(snapshot.integration.packageName, "@ominity/next");
   assert.equal(snapshot.integration.sdkVersion, SDK_VERSION);
   assert.equal(snapshot.health.mode, "live");
-  assert.deepEqual(snapshot.health.missingEnvironment, ["OMINITY_API_KEY"]);
+  assert.deepEqual(snapshot.health.missingEnvironment, ["OMINITY_PUBLISHABLE_KEY"]);
   assert.deepEqual(snapshot.health.unsafeWarnings, ["Example warning"]);
   assert.equal(snapshot.health.checks[0].status, "enabled");
   assert.equal(snapshot.health.checks[1].status, "disabled");

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { OminityApiError } from "@ominity/api-typescript/channel";
 import { Window } from "happy-dom";
 
 const window = new Window({ url: "https://store.example.com/account" });
@@ -28,7 +29,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-/** Renders a hook inside an `OminitySdkProvider` with a stand-in SDK; returns its latest result. */
+/** Renders a hook inside an `OminitySdkProvider` with a stand-in client; returns its latest result. */
 async function renderHook(sdk, useHook, initialProps) {
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -38,7 +39,11 @@ async function renderHook(sdk, useHook, initialProps) {
     return null;
   }
   const render = (props) => act(async () => {
-    root.render(React.createElement(OminitySdkProvider, { sdk }, React.createElement(Probe, { props })));
+    root.render(React.createElement(
+      OminitySdkProvider,
+      { config: { url: "https://ominity.test", publishableKey: "pk_test" }, clients: { user: sdk, public: sdk } },
+      React.createElement(Probe, { props }),
+    ));
   });
   await render(initialProps);
   return {
@@ -54,15 +59,12 @@ const settle = () => act(async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
+/** A stand-in for the SDK's `Page`. */
 function page(items, pageNumber, totalPages) {
   return {
     items,
     count: totalPages * 2,
-    page: pageNumber,
-    limit: 2,
-    totalPages,
-    hasNext: pageNumber < totalPages,
-    hasPrevious: pageNumber > 1,
+    hasNextPage: () => pageNumber < totalPages,
   };
 }
 
@@ -100,7 +102,7 @@ test("queries load through the SDK, reload on a new key and never return the pre
 test("query failures become structured errors with the API's reason code", async () => {
   const sdk = {
     fail: async () => {
-      throw Object.assign(new Error("Not allowed"), { status: 403, code: "ROUTE_NOT_ALLOWED" });
+      throw new OminityApiError({ status: 403, code: "forbidden", title: "Forbidden", detail: "Not allowed" });
     },
   };
   const hook = await renderHook(sdk, () => useOminitySdkQuery((client) => client.fail()));
@@ -109,7 +111,7 @@ test("query failures become structured errors with the API's reason code", async
   assert.equal(hook.result.loading, false);
   assert.equal(hook.result.ready, true);
   assert.equal(hook.result.error?.status, 403);
-  assert.equal(hook.result.error?.code, "ROUTE_NOT_ALLOWED");
+  assert.equal(hook.result.error?.code, "forbidden");
   await hook.unmount();
 });
 
@@ -191,7 +193,7 @@ test("mutations expose pending state, the result, and structured errors", async 
     quote: async (input) => {
       calls.push(input);
       if (input.toOfferId === 0) {
-        throw Object.assign(new Error("Refused"), { status: 422, code: "subscription.change_not_allowed" });
+        throw new OminityApiError({ status: 422, code: "subscription.change_not_allowed", title: "Refused", detail: "Refused" });
       }
       return { id: "chg-1", toOfferId: input.toOfferId };
     },
