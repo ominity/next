@@ -1,4 +1,4 @@
-import { Ominity } from "@ominity/api-typescript";
+import { ChannelClient, OminityApiError, type RequestSpec } from "@ominity/api-typescript/channel";
 
 import { createCmsDebugLogger } from "./debug.js";
 import { CmsClientError } from "./errors.js";
@@ -8,33 +8,15 @@ import { defaultCmsNormalizers } from "./normalize.js";
 import type {
   CmsChannel,
   CmsClient,
-  CmsClientEndpoints,
   CmsClientOptions,
-  CmsClientQueryParamNames,
-  CmsClientQueryParams,
-  CmsGetChannelInput,
+  CmsClientRequestContext,
   CmsLocale,
   CmsResponseNormalizers,
 } from "./types.js";
 
-const DEFAULT_CHANNEL_INCLUDE = "type,domains,languages,languages.locale,countries,currencies,defaultLanguage,defaultLanguage.locale,defaultCountry,defaultCurrency,defaultPaymentMethod,defaultShippingMethod,paymentMethods,shippingMethods";
 const DEFAULT_PAGE_INCLUDE = "content";
-
-const defaultEndpoints: CmsClientEndpoints = {
-  pageByPath: "/cms/pages",
-  routes: "/cms/routes",
-  menus: "/cms/menus",
-  locales: "/localization/languages",
-  channelCurrent: "/channels/current",
-};
-
-const defaultQueryParamNames: CmsClientQueryParamNames = {
-  path: "filter[slug]",
-  locale: "locale",
-  preview: "preview",
-  menuKey: "key",
-  include: "include",
-};
+/** Route lists are read page by page; this many pages at most (100 routes each). */
+const MAX_ROUTE_PAGES = 100;
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -67,62 +49,7 @@ function normalizePath(path: string): string {
 
 function pathToSlug(path: string): string {
   const normalizedPath = normalizePath(path);
-  if (normalizedPath === "/") {
-    return "/";
-  }
-
-  return normalizedPath.replace(/^\//, "");
-}
-
-function buildQuery(
-  queryParamNames: CmsClientQueryParamNames,
-  params: CmsClientQueryParams,
-): Readonly<Record<string, string>> {
-  const query: Record<string, string> = {};
-
-  if (params.path) {
-    query[queryParamNames.path] = pathToSlug(params.path);
-  }
-
-  // Locale is sent via Accept-Language headers.
-  // API endpoints do not rely on a `locale` query parameter.
-
-  if (typeof params.preview === "boolean") {
-    query[queryParamNames.preview] = params.preview ? "true" : "false";
-  }
-
-  if (params.key) {
-    query[queryParamNames.menuKey] = params.key;
-  }
-
-  if (params.include) {
-    query[queryParamNames.include] = params.include;
-  }
-
-  return query;
-}
-
-function buildHeaders(input: {
-  locale?: string;
-  channelId?: string;
-  requestId?: string;
-}): Headers {
-  const headers = new Headers();
-
-  const language = resolveApiLanguage(input.locale);
-  if (language) {
-    headers.set("Accept-Language", language);
-  }
-
-  if (input.channelId) {
-    headers.set("X-Channel-Id", input.channelId);
-  }
-
-  if (input.requestId) {
-    headers.set("X-Request-Id", input.requestId);
-  }
-
-  return headers;
+  return normalizedPath === "/" ? "/" : normalizedPath.replace(/^\//, "");
 }
 
 function asNonEmptyString(value: string | undefined): string | undefined {
@@ -134,61 +61,29 @@ function asNonEmptyString(value: string | undefined): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-async function parseResponseBody(response: Response): Promise<unknown> {
-  if (response.status === 204) {
-    return null;
-  }
-
-  const contentType = response.headers.get("content-type") ?? "";
-  if (contentType.toLowerCase().includes("json")) {
-    return response.json();
-  }
-
-  return response.text();
-}
-
-function unwrapCollection(value: unknown, keys: ReadonlyArray<string>): ReadonlyArray<unknown> {
+function embeddedItems(value: unknown, keys: ReadonlyArray<string>): ReadonlyArray<unknown> {
   if (Array.isArray(value)) {
     return value;
   }
-
   if (!isRecord(value)) {
     return [];
   }
-
-  for (const key of keys) {
-    const candidate = value[key];
-    if (Array.isArray(candidate)) {
-      return candidate;
-    }
-  }
-
-  const embedded = value._embedded;
-  if (!isRecord(embedded)) {
-    return [];
-  }
-
+  const embedded = isRecord(value._embedded) ? value._embedded : value;
   for (const key of keys) {
     const candidate = embedded[key];
     if (Array.isArray(candidate)) {
       return candidate;
     }
   }
-
   return [];
 }
 
-function shouldTreatPagePayloadAsNotFound(payload: unknown): boolean {
-  if (payload === null) {
-    return true;
+function nextLink(value: unknown): string | undefined {
+  if (!isRecord(value) || !isRecord(value._links)) {
+    return undefined;
   }
-
-  const pages = unwrapCollection(payload, ["pages", "items", "data"]);
-  if (pages.length === 0 && isRecord(payload) && payload.count === 0) {
-    return true;
-  }
-
-  return pages.length === 0 && Array.isArray(payload);
+  const next = value._links.next;
+  return isRecord(next) && typeof next.href === "string" ? next.href : undefined;
 }
 
 function normalizeLocaleEntry(input: CmsLocale): CmsLocale {
@@ -417,283 +312,152 @@ function mergeLocalesWithChannel(
 }
 
 export function createCmsClient(options: CmsClientOptions): CmsClient {
-  const sdk = new Ominity(options.sdk);
-  const endpoints = {
-    ...defaultEndpoints,
-    ...options.endpoints,
-  };
-  const queryParamNames = {
-    ...defaultQueryParamNames,
-    ...options.queryParamNames,
-  };
+  const client = options.client ?? (() => {
+    if (!options.config) {
+      throw new CmsClientError("createCmsClient needs `client` or `config` ({ url, publishableKey }).");
+    }
+    return new ChannelClient({
+      baseUrl: options.config.url,
+      key: options.config.secretKey ?? options.config.publishableKey,
+      ...(options.language ? { language: options.language } : {}),
+      ...(options.fetcher ? { fetcher: options.fetcher } : {}),
+    });
+  })();
   const normalizers = mergeNormalizers(options.normalizers);
   const debug = createCmsDebugLogger(options.debug, "cms-client");
 
-  const requestJson = async (
-    endpoint: string,
-    params: CmsClientQueryParams,
-    request: {
-      locale?: string;
-      channelId?: string;
-      requestId?: string;
-      allowNotFound?: boolean;
-    },
-  ): Promise<Response> => {
-    const query = buildQuery(queryParamNames, params);
-    const headers = buildHeaders({
-      ...(typeof request.locale === "string" ? { locale: request.locale } : {}),
-      ...(typeof request.channelId === "string" ? { channelId: request.channelId } : {}),
-      ...(typeof request.requestId === "string" ? { requestId: request.requestId } : {}),
-    });
+  const contextual = (input: CmsClientRequestContext): ChannelClient => {
+    const language = resolveApiLanguage(input.locale);
+    const preview = typeof input.preview === "string" && input.preview.length > 0 ? input.preview : undefined;
+    return language || preview
+      ? client.withContext({ ...(language ? { language } : {}), ...(preview ? { preview } : {}) })
+      : client;
+  };
 
-    debug.emit("debug", "Requesting CMS endpoint", {
-      endpoint,
-      query,
-      headers: Object.fromEntries(headers.entries()),
-    });
-
+  /** A GET returning the raw answer, or null for a 404. */
+  const get = async (
+    input: CmsClientRequestContext,
+    path: string,
+    query: RequestSpec["query"] = {},
+  ): Promise<unknown> => {
+    debug.emit("debug", "Requesting CMS endpoint", { path, query });
     try {
-      return await sdk.http.get(endpoint, {
+      return await contextual(input).request<unknown>({
+        method: "GET",
+        path,
         query,
-        headers,
-        errorCodes: request.allowNotFound === true ? ["5XX"] : ["4XX", "5XX"],
+        ...(input.requestId ? { options: { headers: { "X-Request-Id": input.requestId } } } : {}),
       });
     } catch (error) {
-      debug.emit("error", "CMS request failed", {
-        endpoint,
-        query,
-        error,
-      });
-
-      throw new CmsClientError("CMS request failed", {
-        cause: error,
-        details: {
-          endpoint,
-          query,
-        },
-      });
+      if (error instanceof OminityApiError && error.status === 404) {
+        return null;
+      }
+      debug.emit("error", "CMS request failed", { path, query, error });
+      throw new CmsClientError("CMS request failed", { cause: error, details: { endpoint: path, query } });
     }
   };
 
-  const fetchChannel = async (input: CmsGetChannelInput = {}): Promise<CmsChannel | null> => {
-    const include = input.include ?? DEFAULT_CHANNEL_INCLUDE;
-    const response = await requestJson(
-      endpoints.channelCurrent,
-      { include },
-      {
-        ...(typeof input.locale === "string" ? { locale: input.locale } : {}),
-        ...(typeof input.channelId === "string" ? { channelId: input.channelId } : {}),
-        ...(typeof input.requestId === "string" ? { requestId: input.requestId } : {}),
-        allowNotFound: true,
-      },
-    );
+  /** Every item of a list, following `_links.next`. */
+  const getAll = async (
+    input: CmsClientRequestContext,
+    path: string,
+    keys: ReadonlyArray<string>,
+    query: RequestSpec["query"] = {},
+  ): Promise<ReadonlyArray<unknown>> => {
+    const items: unknown[] = [];
+    let page = await get(input, path, { limit: 100, ...query });
+    for (let index = 0; page !== null && index < MAX_ROUTE_PAGES; index += 1) {
+      items.push(...embeddedItems(page, keys));
+      const next = nextLink(page);
+      if (!next) break;
+      page = await get(input, next);
+    }
+    return items;
+  };
 
-    if (response.status === 404) {
-      debug.emit("info", "Current channel endpoint returned 404", {
-        endpoint: endpoints.channelCurrent,
-      });
+  const fetchChannel = async (input: CmsClientRequestContext = {}): Promise<CmsChannel | null> => {
+    const channel = await get(input, "channel");
+    if (!isRecord(channel)) {
       return null;
     }
-
-    if (!response.ok) {
-      throw new CmsClientError("CMS channel request returned non-success status", {
-        details: {
-          status: response.status,
-          endpoint: endpoints.channelCurrent,
-        },
-      });
-    }
-
-    const payload = await parseResponseBody(response);
-    if (payload === null) {
-      return null;
-    }
-
-    const channel = normalizers.channel(payload);
+    const [languages, countries, currencies] = await Promise.all([
+      getAll(input, "channel/languages", ["languages"]),
+      getAll(input, "channel/countries", ["countries"]),
+      getAll(input, "channel/currencies", ["currencies"]),
+    ]);
+    const isDefault = (entry: unknown) => isRecord(entry) && entry.isDefault === true;
+    const raw = {
+      ...channel,
+      languages,
+      countries,
+      currencies,
+      defaultLanguage: languages.find(isDefault),
+      // Countries carry no id; the channel's first country stands in for its default one.
+      defaultCountry: countries[0],
+      defaultCurrency: currencies.find(isDefault),
+      _embedded: { domains: Array.isArray(channel.domains) ? channel.domains : [] },
+    };
+    const normalized = normalizers.channel(raw);
     debug.emit("debug", "Normalized CMS channel", {
-      channelId: channel.id,
-      identifier: channel.identifier,
-      languages: channel.languages.map((language) => language.code),
+      channelId: normalized.id,
+      identifier: normalized.identifier,
+      languages: normalized.languages.map((language) => language.code),
     });
-
-    return channel;
+    return normalized;
   };
 
   return {
-    ...(typeof options.sdk.language === "string" ? { sdkLanguage: options.sdk.language } : {}),
-    ...(typeof options.sdk.channelId === "string" ? { sdkChannelId: options.sdk.channelId } : {}),
+    client,
+    ...(typeof options.language === "string" ? { sdkLanguage: options.language } : {}),
 
     async getPageByPath(input) {
       const include = asNonEmptyString(input.include) ?? DEFAULT_PAGE_INCLUDE;
-      const response = await requestJson(
-        endpoints.pageByPath,
-        {
-          path: input.path,
-          ...(typeof input.locale === "string" ? { locale: input.locale } : {}),
-          ...(typeof input.preview === "boolean" ? { preview: input.preview } : {}),
-          include,
-        },
-        {
-          ...(typeof input.locale === "string" ? { locale: input.locale } : {}),
-          ...(typeof input.channelId === "string" ? { channelId: input.channelId } : {}),
-          ...(typeof input.requestId === "string" ? { requestId: input.requestId } : {}),
-          allowNotFound: true,
-        },
-      );
-
-      if (response.status === 404) {
-        debug.emit("info", "CMS page not found", {
-          path: input.path,
-          locale: input.locale,
-        });
+      const payload = await get(input, "cms/pages", { "filter[slug]": pathToSlug(input.path), include, limit: 1 });
+      if (payload === null) {
         return null;
       }
-
-      if (!response.ok) {
-        throw new CmsClientError("CMS page request returned non-success status", {
-          details: {
-            status: response.status,
-            endpoint: endpoints.pageByPath,
-          },
-        });
-      }
-
-      const payload = await parseResponseBody(response);
-      if (shouldTreatPagePayloadAsNotFound(payload)) {
+      const pages = embeddedItems(payload, ["pages", "items", "data"]);
+      const first = pages[0] ?? (isRecord(payload) && !isRecord(payload._embedded) ? payload : undefined);
+      if (!first) {
+        debug.emit("info", "CMS page not found", { path: input.path, locale: input.locale });
         return null;
       }
-
-      const page = normalizers.page(payload);
-      debug.emit("debug", "Normalized CMS page", {
-        pageId: page.id,
-        path: page.path,
-      });
+      const page = normalizers.page(first);
+      debug.emit("debug", "Normalized CMS page", { pageId: page.id, path: page.path });
       return page;
     },
 
     async getRoutes(input = {}) {
-      const response = await requestJson(
-        endpoints.routes,
-        {
-          ...(typeof input.locale === "string" ? { locale: input.locale } : {}),
-          ...(typeof input.preview === "boolean" ? { preview: input.preview } : {}),
-          ...(typeof input.include === "string" ? { include: input.include } : {}),
-        },
-        {
-          ...(typeof input.locale === "string" ? { locale: input.locale } : {}),
-          ...(typeof input.channelId === "string" ? { channelId: input.channelId } : {}),
-          ...(typeof input.requestId === "string" ? { requestId: input.requestId } : {}),
-          allowNotFound: true,
-        },
-      );
+      const routes = await getAll(input, "cms/routes", ["routes", "items"], input.include ? { include: input.include } : {});
+      return normalizers.routes({ _embedded: { routes } });
+    },
 
-      if (response.status === 404) {
-        return [];
+    async resolveRoute(input) {
+      const payload = await get(input, "cms/routes/resolve", { path: normalizePath(input.path) });
+      if (!isRecord(payload)) {
+        return null;
       }
-
-      if (!response.ok) {
-        throw new CmsClientError("CMS routes request returned non-success status", {
-          details: {
-            status: response.status,
-            endpoint: endpoints.routes,
-          },
-        });
-      }
-
-      const payload = await parseResponseBody(response);
-      return normalizers.routes(payload);
+      const route = isRecord(payload.route) ? { ...payload.route, ...(payload.page ? { page: payload.page } : {}) } : payload;
+      return normalizers.routes({ _embedded: { routes: [route] } })[0] ?? null;
     },
 
     async getMenus(input = {}) {
-      const response = await requestJson(
-        endpoints.menus,
-        {
-          ...(typeof input.locale === "string" ? { locale: input.locale } : {}),
-          ...(typeof input.preview === "boolean" ? { preview: input.preview } : {}),
-          ...(typeof input.key === "string" ? { key: input.key } : {}),
-          ...(typeof input.include === "string" ? { include: input.include } : {}),
-        },
-        {
-          ...(typeof input.locale === "string" ? { locale: input.locale } : {}),
-          ...(typeof input.channelId === "string" ? { channelId: input.channelId } : {}),
-          ...(typeof input.requestId === "string" ? { requestId: input.requestId } : {}),
-          allowNotFound: true,
-        },
-      );
-
-      if (response.status === 404) {
-        return [];
+      const query: Record<string, string> = { include: input.include ?? "rendered" };
+      if (input.key) {
+        query["filter[identifier]"] = input.key;
       }
-
-      if (!response.ok) {
-        throw new CmsClientError("CMS menus request returned non-success status", {
-          details: {
-            status: response.status,
-            endpoint: endpoints.menus,
-          },
-        });
-      }
-
-      const payload = await parseResponseBody(response);
-      return normalizers.menus(payload);
+      const menus = await getAll(input, "cms/menus", ["menus", "items"], query);
+      return normalizers.menus({ _embedded: { menus } });
     },
 
     async getLocales(input = {}) {
       let channel: CmsChannel | null = null;
-
       try {
-        channel = await fetchChannel({
-          ...(typeof input.locale === "string" ? { locale: input.locale } : {}),
-          ...(typeof input.channelId === "string" ? { channelId: input.channelId } : {}),
-          ...(typeof input.requestId === "string" ? { requestId: input.requestId } : {}),
-          include: DEFAULT_CHANNEL_INCLUDE,
-        });
+        channel = await fetchChannel(input);
       } catch (error) {
-        debug.emit("warn", "Unable to fetch channel while resolving locales", {
-          error,
-        });
+        debug.emit("warn", "Unable to fetch channel while resolving locales", { error });
       }
-
-      const fetchLocalesFromEndpoint = async (endpoint: string): Promise<ReadonlyArray<CmsLocale> | null> => {
-        const response = await requestJson(
-          endpoint,
-          {
-            ...(typeof input.locale === "string" ? { locale: input.locale } : {}),
-            ...(typeof input.preview === "boolean" ? { preview: input.preview } : {}),
-            ...(typeof input.include === "string" ? { include: input.include } : {}),
-          },
-          {
-            ...(typeof input.locale === "string" ? { locale: input.locale } : {}),
-            ...(typeof input.channelId === "string" ? { channelId: input.channelId } : {}),
-            ...(typeof input.requestId === "string" ? { requestId: input.requestId } : {}),
-            allowNotFound: true,
-          },
-        );
-
-        if (response.status === 404) {
-          return null;
-        }
-
-        if (!response.ok) {
-          throw new CmsClientError("CMS locales request returned non-success status", {
-            details: {
-              status: response.status,
-              endpoint,
-            },
-          });
-        }
-
-        const payload = await parseResponseBody(response);
-        return normalizers.locales(payload);
-      };
-
-      const locales = await fetchLocalesFromEndpoint(endpoints.locales);
-      const normalizedLocales = locales ?? [];
-      if (!channel) {
-        return normalizedLocales;
-      }
-
-      return mergeLocalesWithChannel(normalizedLocales, channel);
+      return channel ? mergeLocalesWithChannel([], channel) : [];
     },
 
     getChannel(input = {}) {

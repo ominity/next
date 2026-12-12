@@ -1,9 +1,21 @@
-import type {
-  CommerceCookieReader,
-  CommerceCookieSameSite,
-  CommerceCookieSetOptions,
-  CommerceCookieWriter,
-} from "./commerce.js";
+type CommerceCookieSameSite = "lax" | "strict" | "none";
+
+interface CommerceCookieReader {
+  get(name: string): { readonly value: string } | undefined;
+}
+
+interface CommerceCookieSetOptions {
+  readonly httpOnly?: boolean;
+  readonly secure?: boolean;
+  readonly sameSite?: CommerceCookieSameSite;
+  readonly path?: string;
+  readonly maxAge?: number;
+  readonly expires?: Date;
+}
+
+interface CommerceCookieWriter {
+  set(name: string, value: string, options?: CommerceCookieSetOptions): void;
+}
 
 export type {
   TrackEventRequest,

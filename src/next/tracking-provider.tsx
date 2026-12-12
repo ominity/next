@@ -4,7 +4,9 @@ import { usePathname, useSearchParams } from "next/navigation.js";
 import type { ReactNode } from "react";
 import { createContext, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { channelApiBase, type OminityPublicConfig } from "../config.js";
 import { useOminityDebugCapability } from "../debug/context.js";
+import { useOptionalOminityClients } from "../sdk/react.js";
 import type { OminityDebugTrackingEvent, OminityDebugTrackingInfo } from "../debug/types.js";
 import {
   buildTrackingPageMetadata,
@@ -18,7 +20,6 @@ import type {
   TrackingEventUtm,
 } from "./tracking-types.js";
 
-const DEFAULT_TRACKING_ENDPOINT = "/api/omt";
 const DEFAULT_QUEUE_KEY = "__ominity_tracking_queue_v1";
 const DEFAULT_SESSION_KEY = "__ominity_tracking_session_v1";
 const DEFAULT_SCROLL_DEPTH_THRESHOLDS = [25, 50, 75, 100];
@@ -54,7 +55,10 @@ const TRACKING_QUERY_PARAM_PREFIXES = ["utm_", "_ga_", "_gac_", "_gcl_", "gad_"]
 
 type QueueEntry = TrackEventRequest;
 type QueueOptions = {
+  /** A custom endpoint taking the package's own event body; without it events go to the Channel API. */
   endpoint: string;
+  /** `POST tracking/events` on the Channel API with the publishable key. */
+  channel?: OminityPublicConfig;
   headers?: Readonly<Record<string, string>>;
   queueKey: string;
   maxQueueSize: number;
@@ -80,6 +84,12 @@ export interface TrackingProviderEventNames {
 export interface TrackingProviderProps {
   readonly children?: ReactNode;
   readonly enabled?: boolean;
+  /**
+   * `{ url, publishableKey }`: events go straight to the Channel API (`POST tracking/events`). Defaults to the config
+   * of `OminityProvider`.
+   */
+  readonly config?: OminityPublicConfig;
+  /** A custom same-origin endpoint instead of the Channel API (it receives the package's event body). */
   readonly endpoint?: string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly userId?: number;
@@ -258,10 +268,49 @@ function enqueueEvent(
   writeQueue(queueKey, nextQueue);
 }
 
+/** The body of `POST tracking/events`: the event's name, the visitor and the page, with the metadata as properties. */
+export function channelTrackingEventBody(payload: TrackEventRequest): Record<string, unknown> {
+  const timestamp = payload.timestamp instanceof Date ? payload.timestamp.toISOString() : payload.timestamp;
+  return {
+    name: payload.event,
+    ...(payload.visitorId ? { visitorId: payload.visitorId } : {}),
+    ...(payload.url ? { url: payload.url } : {}),
+    ...(payload.title ? { title: payload.title } : {}),
+    ...(payload.referrer ? { referrer: payload.referrer } : {}),
+    ...(payload.utm && Object.keys(payload.utm).length > 0 ? { utm: payload.utm } : {}),
+    ...(timestamp ? { occurredAt: timestamp } : {}),
+    ...(typeof payload.userId === "number" ? { userId: payload.userId } : {}),
+    properties: payload.metadata ?? {},
+  };
+}
+
 async function sendTrackingRequest(
   payload: TrackEventRequest,
   options: QueueOptions & { preferBeacon?: boolean },
 ): Promise<boolean> {
+  if (options.channel) {
+    // Straight to the Channel API. No beacon: it cannot send the key header.
+    try {
+      const response = await fetch(`${channelApiBase(options.channel.url)}/tracking/events`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "Ominity-Key": options.channel.publishableKey,
+          ...(payload.visitorId ? { "Ominity-Visitor": payload.visitorId } : {}),
+          ...(options.headers ?? {}),
+        },
+        body: JSON.stringify(channelTrackingEventBody(payload)),
+        credentials: "omit",
+        cache: "no-store",
+        keepalive: true,
+      });
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }
+
   const body = JSON.stringify(payload);
 
   if (options.preferBeacon && typeof navigator.sendBeacon === "function") {
@@ -551,9 +600,12 @@ export function TrackingProvider(props: TrackingProviderProps) {
     },
   });
 
-  const enabled = props.enabled !== false;
+  const providerConfig = useOptionalOminityClients()?.config;
+  const customEndpoint = asNonEmptyString(props.endpoint);
+  const channel = customEndpoint ? undefined : (props.config ?? providerConfig);
+  const enabled = props.enabled !== false && Boolean(customEndpoint || channel);
   const pageKey = `${pathname ?? ""}${resolveSearch(search)}`;
-  const endpoint = asNonEmptyString(props.endpoint) ?? DEFAULT_TRACKING_ENDPOINT;
+  const endpoint = customEndpoint ?? (channel ? `${channelApiBase(channel.url)}/tracking/events` : "");
   const queueKey = asNonEmptyString(props.queueKey) ?? DEFAULT_QUEUE_KEY;
   const sessionKey = asNonEmptyString(props.sessionKey) ?? DEFAULT_SESSION_KEY;
   const maxQueueSize = typeof props.maxQueueSize === "number" && Number.isFinite(props.maxQueueSize)
@@ -565,6 +617,7 @@ export function TrackingProvider(props: TrackingProviderProps) {
   );
   const queueOptions: QueueOptions = {
     endpoint,
+    ...(channel ? { channel } : {}),
     ...(props.headers ? { headers: props.headers } : {}),
     queueKey,
     maxQueueSize,

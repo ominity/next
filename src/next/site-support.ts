@@ -1,4 +1,6 @@
-import { HTTPClient } from "@ominity/api-typescript";
+import type { HTTPClient } from "@ominity/api-typescript/channel";
+
+import { readOminityConfig } from "../config.js";
 
 import {
   createCmsClient,
@@ -19,6 +21,7 @@ import {
   type CmsLocaleSegmentStrategy,
   type CmsMenu,
   type CmsPage,
+  type CmsResolveRouteInput,
   type CmsResponseNormalizers,
   type CmsRoute,
   type CmsRouteLinkResolver,
@@ -152,9 +155,12 @@ function normalizeConfiguredLocales(
 }
 
 export interface OminitySiteSupportConfig {
-  readonly apiUrl?: string;
-  readonly apiKey?: string;
-  readonly channelId?: string;
+  /** The installation URL; defaults to `OMINITY_URL`. */
+  readonly url?: string;
+  /** Defaults to `OMINITY_PUBLISHABLE_KEY`. */
+  readonly publishableKey?: string;
+  /** Server only; defaults to `OMINITY_SECRET_KEY`. Used for CMS reads when set. */
+  readonly secretKey?: string;
   readonly debugLogs?: boolean;
   readonly devTool?: boolean;
   readonly debugBar?: boolean;
@@ -206,6 +212,8 @@ export interface OminitySiteSupport {
   getCmsClient(): CmsClient;
   getCmsPageByPath(input: CmsGetPageByPathInput): Promise<CmsPage | null>;
   getCmsRoutes(input?: CmsGetRoutesInput): Promise<ReadonlyArray<CmsRoute>>;
+  /** Resolves a path to its route (`cms/routes/resolve`); null when nothing lives there. */
+  resolveCmsRoute(input: CmsResolveRouteInput): Promise<CmsRoute | null>;
   getCmsMenus(input?: CmsGetMenusInput): Promise<ReadonlyArray<CmsMenu>>;
   getMainMenu(locale?: string): Promise<CmsMenu | null>;
   getCurrentChannel(): Promise<CmsChannel | null>;
@@ -521,7 +529,6 @@ export function createOminitySiteSupport(
   options: OminitySiteSupportOptions,
 ): OminitySiteSupport {
   let cachedLiveClient: CmsClient | null = null;
-  let cachedCmsHttpClient: HTTPClient | null = null;
   let cachedCurrentChannelPromise: Promise<CmsChannel | null> | null = null;
   let cachedChannelContextPromise: Promise<OminityChannelContext> | null = null;
   let cachedChannelAwareRoutingPromise: Promise<CmsRoutingConfig> | null = null;
@@ -561,42 +568,30 @@ export function createOminitySiteSupport(
   };
   const getDevToolHttpClient = getDebugHttpClient;
 
-  const getCmsHttpClient = (): HTTPClient => {
-    if (cachedCmsHttpClient) {
-      return cachedCmsHttpClient;
-    }
-
-    const config = options.getConfig();
-    const devToolEnabled = config.devTool ?? config.debugBar;
-    const debugFetcher = getCachedOminityDebugFetcher({
-      source: "cms",
-      ...(typeof devToolEnabled === "boolean" ? { enabled: devToolEnabled } : {}),
-    });
-    cachedCmsHttpClient = new HTTPClient({ fetcher: debugFetcher ?? defaultFetcher });
-    return cachedCmsHttpClient;
-  };
-
   const getCmsClient = (): CmsClient => {
     if (cachedLiveClient) {
       return cachedLiveClient;
     }
 
     const config = options.getConfig();
-    if (!config.apiUrl || !config.apiKey) {
-      throw new Error(
-        "Missing OMINITY_API_URL or OMINITY_API_KEY.",
-      );
-    }
+    const env = readOminityConfig({
+      ...(config.url ? { url: config.url } : {}),
+      ...(config.publishableKey ? { publishableKey: config.publishableKey } : {}),
+      ...(config.secretKey ? { secretKey: config.secretKey } : {}),
+    });
+    const devToolEnabled = config.devTool ?? config.debugBar;
+    const debugFetcher = getCachedOminityDebugFetcher({
+      source: "cms",
+      ...(typeof devToolEnabled === "boolean" ? { enabled: devToolEnabled } : {}),
+    });
 
     cachedLiveClient = createCmsClient({
-      sdk: {
-        serverURL: config.apiUrl,
-        security: {
-          apiKey: config.apiKey,
-        },
-        httpClient: getCmsHttpClient(),
-        ...(typeof config.channelId === "string" ? { channelId: config.channelId } : {}),
+      config: {
+        url: env.url,
+        publishableKey: env.publishableKey,
+        ...(env.secretKey ? { secretKey: env.secretKey } : {}),
       },
+      fetcher: debugFetcher ?? defaultFetcher,
       ...(options.cmsNormalizers ? { normalizers: options.cmsNormalizers } : {}),
       ...(typeof config.debugLogs === "boolean"
         ? {
@@ -620,6 +615,15 @@ export function createOminitySiteSupport(
         ...input,
         ...(typeof locale === "string" ? { locale } : {}),
       });
+    } catch {
+      return null;
+    }
+  };
+
+  const resolveCmsRoute = async (input: CmsResolveRouteInput): Promise<CmsRoute | null> => {
+    const locale = typeof input.locale === "string" ? toSdkLanguage(input.locale) : undefined;
+    try {
+      return await getCmsClient().resolveRoute({ ...input, ...(typeof locale === "string" ? { locale } : {}) });
     } catch {
       return null;
     }
@@ -986,7 +990,6 @@ export function createOminitySiteSupport(
 
   const resetCaches = (): void => {
     cachedLiveClient = null;
-    cachedCmsHttpClient = null;
     cachedCurrentChannelPromise = null;
     cachedChannelContextPromise = null;
     cachedChannelAwareRoutingPromise = null;
@@ -999,6 +1002,7 @@ export function createOminitySiteSupport(
     getDevToolHttpClient,
     getDebugHttpClient,
     getCmsClient,
+    resolveCmsRoute,
     getCmsPageByPath,
     getCmsRoutes,
     getCmsMenus,

@@ -1,4 +1,4 @@
-import type { OminityOptions } from "@ominity/api-typescript";
+import type { ChannelClient, Fetcher } from "@ominity/api-typescript/channel";
 import type { CmsRoutingConfig } from "./routing/config.js";
 
 export type CmsPrimitive = string | number | boolean | null;
@@ -169,33 +169,12 @@ export interface CmsMetadataInput {
 
 export interface CmsClientRequestContext {
   readonly locale?: string;
-  readonly preview?: boolean;
-  readonly channelId?: string;
+  /**
+   * A storefront preview token (`prv_…`, sent as `Ominity-Preview`) shows drafts; `getOminityPreviewToken()` reads it
+   * in a server component. `true`/`false` are accepted for older callers and ignored.
+   */
+  readonly preview?: string | boolean;
   readonly requestId?: string;
-}
-
-export interface CmsClientQueryParams {
-  readonly path?: string;
-  readonly locale?: string;
-  readonly preview?: boolean;
-  readonly key?: string;
-  readonly include?: string;
-}
-
-export interface CmsClientEndpoints {
-  readonly pageByPath: string;
-  readonly routes: string;
-  readonly menus: string;
-  readonly locales: string;
-  readonly channelCurrent: string;
-}
-
-export interface CmsClientQueryParamNames {
-  readonly path: string;
-  readonly locale: string;
-  readonly preview: string;
-  readonly menuKey: string;
-  readonly include: string;
 }
 
 export interface CmsClientDebugOptions {
@@ -226,9 +205,17 @@ export interface CmsResponseNormalizers {
 }
 
 export interface CmsClientOptions {
-  readonly sdk: OminityOptions;
-  readonly endpoints?: Partial<CmsClientEndpoints>;
-  readonly queryParamNames?: Partial<CmsClientQueryParamNames>;
+  /** A ready Channel API client (publishable key on the browser, secret or publishable key on the server). */
+  readonly client?: ChannelClient;
+  /** Or the settings to create one: the installation URL and a channel key. */
+  readonly config?: {
+    readonly url: string;
+    readonly publishableKey: string;
+    readonly secretKey?: string | undefined;
+  };
+  /** The language when a call names none. */
+  readonly language?: string;
+  readonly fetcher?: Fetcher;
   readonly normalizers?: Partial<CmsResponseNormalizers>;
   readonly debug?: CmsClientDebugOptions;
 }
@@ -255,9 +242,16 @@ export interface CmsGetChannelInput extends CmsClientRequestContext {
   readonly include?: string;
 }
 
+export interface CmsResolveRouteInput extends CmsClientRequestContext {
+  readonly path: string;
+}
+
 export interface CmsClient {
+  /** The Channel API client behind the CMS calls. */
+  readonly client: ChannelClient;
   readonly sdkLanguage?: string;
-  readonly sdkChannelId?: string;
+  /** Resolves a path to its route (`GET cms/routes/resolve?path=`); null when nothing lives there. */
+  resolveRoute(input: CmsResolveRouteInput): Promise<CmsRoute | null>;
   getPageByPath(input: CmsGetPageByPathInput): Promise<CmsPage | null>;
   getRoutes(input?: CmsGetRoutesInput): Promise<ReadonlyArray<CmsRoute>>;
   getMenus(input?: CmsGetMenusInput): Promise<ReadonlyArray<CmsMenu>>;

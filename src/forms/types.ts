@@ -152,11 +152,14 @@ export interface PhoneFieldValue {
 }
 
 export interface FileFieldValue {
+  /** The upload token of `POST forms/{form}/uploads` once uploaded; empty before. */
   key: string;
   url: string;
   filename: string;
   mimeType: string;
   size: number;
+  /** The chosen file, until it is uploaded at submit. */
+  file?: Blob;
 }
 
 export interface PendingFileUploadRequest {
@@ -494,7 +497,13 @@ export interface FormMessageOverrides {
 
 export interface FormRendererProps<T = unknown> {
   form: OminityForm;
+  /**
+   * A same-origin endpoint of your own that takes the submission instead of the Channel API (it receives
+   * `{ formId, userId, data, recaptchaToken, honeypotFields }`).
+   */
   submitUrl?: string;
+  /** The Channel API client to submit with; defaults to the public client of `OminityProvider`. */
+  client?: import("@ominity/api-typescript/channel").ChannelClient;
   userId?: number | null;
   recaptcha?: RecaptchaConfig;
   styled?: boolean;
@@ -519,33 +528,3 @@ export interface FormRendererProps<T = unknown> {
   messages?: FormMessageOverrides;
 }
 
-export interface CreateSubmitHandlerConfig {
-  ominityApiKey: string;
-  ominityBaseUrl?: string;
-  recaptchaSecret?: string;
-  recaptchaVerificationUrl?: string;
-  fetchImpl?: typeof fetch;
-  forwardSubmission?: (params: {
-    payload: SubmissionPayload;
-    request: Request;
-    baseUrl: string;
-    ominityApiKey: string;
-    fetchImpl: typeof fetch;
-  }) => Promise<
-    | Response
-    | {
-      status: number;
-      body?: unknown;
-      headers?: Readonly<Record<string, string>>;
-    }
-    | unknown
-  >;
-  enrichMetadata?: (params: {
-    request: Request;
-    payload: SubmissionPayload;
-  }) => Promise<MetadataValue | null | undefined> | MetadataValue | null | undefined;
-  onBeforeForward?: (
-    payload: SubmissionPayload,
-    request: Request,
-  ) => Promise<SubmissionPayload | void> | SubmissionPayload | void;
-}

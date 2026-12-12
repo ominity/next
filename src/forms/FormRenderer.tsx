@@ -1,5 +1,6 @@
 "use client";
 
+import { OminityApiError, type ChannelClient } from "@ominity/api-typescript/channel";
 import { type ChangeEvent, useEffect, useMemo, useState } from "react";
 import {
   Controller,
@@ -37,6 +38,8 @@ import {
   type PhoneFieldValue,
   type ThemeSlot,
 } from "./types.js";
+import { formsOf, uploadFormFile } from "./client.js";
+import { useOptionalOminityClients } from "../sdk/react.js";
 import {
   buildDefaultValues,
   getFieldOptions,
@@ -553,10 +556,22 @@ const DefaultFileInput = ({
         filename: file.name,
         mimeType: file.type,
         size: file.size,
+        file,
       });
     }}
   />
 );
+
+/** File values without the in-memory `File` (it is uploaded, not sent in the submission). */
+function stripFiles(data: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(data).map(([key, value]) => {
+    if (value && typeof value === "object" && "file" in value) {
+      const { file: _file, ...rest } = value as Record<string, unknown>;
+      return [key, rest];
+    }
+    return [key, value];
+  }));
+}
 
 const DefaultHtmlBlock = ({ html, className }: FormHtmlBlockAdapterProps) => (
   <div className={className} dangerouslySetInnerHTML={{ __html: html }} />
@@ -728,7 +743,8 @@ const renderFieldError = (
 
 const FormRenderer = <T,>({
   form,
-  submitUrl = "/api/forms/submit",
+  submitUrl,
+  client,
   userId = null,
   recaptcha,
   styled,
@@ -753,6 +769,8 @@ const FormRenderer = <T,>({
   messages,
 }: FormRendererProps<T>) => {
   const resolvedAdapters = adapters ?? components;
+  const providerClients = useOptionalOminityClients();
+  const channelClient: ChannelClient | undefined = client ?? providerClients?.public;
   const resolvedMessages = useMemo(
     () => resolveFormMessages(locale, messages),
     [locale, messages],
@@ -1067,36 +1085,73 @@ const FormRenderer = <T,>({
       };
     }
 
-    const payload: SubmissionPayload = {
-      formId: form.id,
-      userId: userId ?? null,
-      data: normalizedData,
-      recaptchaToken,
-      honeypotFields: honeypotFieldNames,
-    };
-
     try {
-      const response = await fetch(submitUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-      });
-      const responseBody = (await response
-        .json()
-        .catch(() => ({}))) as Record<string, unknown>;
-      const result: SubmitResult<T> = {
-        ok: response.ok,
-        status: response.status,
-        data: (responseBody as T) ?? null,
+      // Files chosen in the form are uploaded first (presigned, per field); the submission carries their upload.
+      if (!submitUrl && channelClient) {
+        for (const [name, value] of Object.entries(normalizedData)) {
+          const pending = value as (FileFieldValue & { file?: Blob }) | null;
+          if (pending && typeof pending === "object" && pending.file instanceof Blob) {
+            const { file: _file, ...uploaded } = await uploadFormFile(channelClient, {
+              formId: form.id,
+              field: name,
+              file: pending.file,
+              filename: pending.filename,
+            }) as FileFieldValue & { file?: Blob };
+            normalizedData[name] = uploaded;
+          }
+        }
+      }
+
+      const payload: SubmissionPayload = {
+        formId: form.id,
+        userId: userId ?? null,
+        data: stripFiles(normalizedData),
+        recaptchaToken,
+        honeypotFields: honeypotFieldNames,
       };
 
-      if (!response.ok) {
-        const responseError = typeof responseBody.error === "string" && responseBody.error.trim().length > 0
-          ? responseBody.error
-          : resolvedMessages.status.submitFailed;
-        setSubmissionError(responseError);
+      let result: SubmitResult<T>;
+      let failureMessage: string | null = null;
+      if (!submitUrl && !channelClient) {
+        throw new Error("FormRenderer needs an OminityProvider, a `client` or a `submitUrl` to submit to.");
+      }
+      if (submitUrl) {
+        const response = await fetch(submitUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        });
+        const responseBody = (await response
+          .json()
+          .catch(() => ({}))) as Record<string, unknown>;
+        result = {
+          ok: response.ok,
+          status: response.status,
+          data: (responseBody as T) ?? null,
+        };
+        if (!response.ok) {
+          failureMessage = typeof responseBody.error === "string" && responseBody.error.trim().length > 0
+            ? responseBody.error
+            : resolvedMessages.status.submitFailed;
+        }
+      } else {
+        try {
+          const submission = await formsOf(channelClient as ChannelClient).submit(form.id, {
+            data: payload.data,
+            ...(recaptchaToken ? { recaptchaToken } : {}),
+          });
+          result = { ok: true, status: 201, data: submission as unknown as T };
+        } catch (error) {
+          if (!(error instanceof OminityApiError)) throw error;
+          result = { ok: false, status: error.status, data: null, error };
+          failureMessage = error.detail || resolvedMessages.status.submitFailed;
+        }
+      }
+
+      if (!result.ok) {
+        setSubmissionError(failureMessage ?? resolvedMessages.status.submitFailed);
         onSubmitError?.(result as SubmitResult<never>);
         return;
       }

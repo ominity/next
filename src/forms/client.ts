@@ -1,40 +1,32 @@
+import { ChannelClient, OminityApiError } from "@ominity/api-typescript/channel";
+import { formsModule, type Forms } from "@ominity/api-module-forms";
+
 import { createFormsDebugLogger, type FormsClientDebugOptions } from "./debug.js";
 import { FormsClientError } from "./errors.js";
 import { defaultFormsNormalizers } from "./normalize.js";
-import type { OminityForm, SubmissionPayload } from "./types.js";
+import type { FileFieldValue, OminityForm, SubmissionPayload } from "./types.js";
 import { resolveApiLanguage } from "../cms/market.js";
-
-const DEFAULT_FORMS_BASE_URL = "https://demo.ominity.com/api";
-
-export interface FormsClientEndpoints {
-  readonly forms: string;
-  readonly submissions: string;
-}
-
-const defaultEndpoints: FormsClientEndpoints = {
-  forms: "/v1/modules/forms",
-  submissions: "/v1/modules/forms/submissions",
-};
 
 export interface FormsGetFormByIdInput {
   readonly formId: number;
   readonly include?: string;
   readonly locale?: string;
-  readonly preview?: boolean;
+  /** A storefront preview token (`prv_…`). */
+  readonly preview?: string | boolean;
   readonly requestId?: string;
-}
-
-export interface FormsGetFormsInput {
-  readonly include?: string;
-  readonly locale?: string;
-  readonly preview?: boolean;
-  readonly requestId?: string;
-  readonly query?: Readonly<Record<string, string | number | boolean | undefined>>;
 }
 
 export interface FormsSubmitInput {
   readonly payload: SubmissionPayload;
   readonly requestId?: string;
+}
+
+export interface FormsUploadInput {
+  readonly formId: number;
+  /** The file field's name. */
+  readonly field: string;
+  readonly file: Blob & { readonly name?: string };
+  readonly filename?: string;
 }
 
 export interface FormsResponseNormalizers {
@@ -44,282 +36,128 @@ export interface FormsResponseNormalizers {
 
 export interface FormsClientAdapter {
   getFormById?(input: FormsGetFormByIdInput): Promise<unknown>;
-  getForms?(input?: FormsGetFormsInput): Promise<unknown>;
   submit?(input: FormsSubmitInput): Promise<unknown>;
 }
 
 export interface FormsClientOptions {
-  readonly baseUrl?: string;
-  readonly apiKey?: string;
-  readonly fetchImpl?: typeof fetch;
-  readonly headers?: Readonly<Record<string, string>>;
+  /** A Channel API client; the forms module is added when it is missing. */
+  readonly client?: ChannelClient;
+  /** Or the settings to create one: the installation URL and the publishable key. */
+  readonly config?: { readonly url: string; readonly publishableKey: string };
   readonly debug?: FormsClientDebugOptions;
   readonly adapter?: FormsClientAdapter;
-  readonly endpoints?: Partial<FormsClientEndpoints>;
   readonly normalizers?: Partial<FormsResponseNormalizers>;
 }
 
 export interface FormsClient {
   getFormById(input: FormsGetFormByIdInput): Promise<OminityForm | null>;
-  getForms(input?: FormsGetFormsInput): Promise<ReadonlyArray<OminityForm>>;
+  /** `POST forms/{form}/submissions`: the answer, or a `FormsClientError` (with the API's field messages). */
   submit(input: FormsSubmitInput): Promise<unknown>;
+  /** Uploads a file for a file field (`POST forms/{form}/uploads`, then the presigned upload). */
+  upload(input: FormsUploadInput): Promise<FileFieldValue>;
 }
 
-function parseBaseUrl(input: string | undefined): string {
-  const value = input ?? DEFAULT_FORMS_BASE_URL;
-  return value.replace(/\/$/, "");
+/** The forms module of a client, registering it when needed. */
+export function formsOf(client: ChannelClient): Forms {
+  const modules = client.modules as { forms?: Forms };
+  return modules.forms ?? (client.use(formsModule()).modules as { forms: Forms }).forms;
 }
 
-function buildUrl(
-  baseUrl: string,
-  endpoint: string,
-  query: Readonly<Record<string, string>>,
-): string {
-  const url = new URL(endpoint.replace(/^\//, ""), `${baseUrl}/`);
-
-  Object.entries(query).forEach(([key, value]) => {
-    url.searchParams.set(key, value);
-  });
-
-  return url.toString();
-}
-
-function buildCommonHeaders(options: {
-  apiKey?: string | undefined;
-  locale?: string | undefined;
-  requestId?: string | undefined;
-  headers?: Readonly<Record<string, string>> | undefined;
-}): Headers {
-  const headers = new Headers(options.headers ?? {});
-
-  if (options.apiKey) {
-    headers.set("Authorization", `Bearer ${options.apiKey}`);
-  }
-
-  const language = resolveApiLanguage(options.locale);
-  if (language) {
-    headers.set("Accept-Language", language);
-  }
-
-  if (options.requestId) {
-    headers.set("X-Request-Id", options.requestId);
-  }
-
-  return headers;
-}
-
-function buildQuery(input: {
-  include?: string | undefined;
-  preview?: boolean | undefined;
-  query?: Readonly<Record<string, string | number | boolean | undefined>> | undefined;
-}): Readonly<Record<string, string>> {
-  const query: Record<string, string> = {};
-
-  if (input.include) {
-    query.include = input.include;
-  }
-
-  if (typeof input.preview === "boolean") {
-    query.preview = input.preview ? "true" : "false";
-  }
-
-  if (input.query) {
-    Object.entries(input.query).forEach(([key, value]) => {
-      if (typeof value === "undefined") {
-        return;
-      }
-
-      query[key] = `${value}`;
-    });
-  }
-
-  return query;
-}
-
-async function parseResponseBody(response: Response): Promise<unknown> {
-  if (response.status === 204) {
-    return null;
-  }
-
-  const contentType = response.headers.get("content-type") ?? "";
-  if (contentType.includes("application/json")) {
-    return response.json();
-  }
-
-  return response.text();
-}
-
-function mergeNormalizers(
-  input: Partial<FormsResponseNormalizers> | undefined,
-): FormsResponseNormalizers {
+function mergeNormalizers(input: Partial<FormsResponseNormalizers> | undefined): FormsResponseNormalizers {
   return {
     form: input?.form ?? defaultFormsNormalizers.form,
     forms: input?.forms ?? defaultFormsNormalizers.forms,
   };
 }
 
-export function createFormsClient(options: FormsClientOptions = {}): FormsClient {
-  const fetchImpl = options.fetchImpl ?? fetch;
-  if (!fetchImpl) {
-    throw new FormsClientError("Fetch implementation is required to create forms client.");
+/** Uploads a file through the Channel API's presigned upload of a form's file field. */
+export async function uploadFormFile(client: ChannelClient, input: FormsUploadInput): Promise<FileFieldValue> {
+  const filename = input.filename ?? input.file.name ?? "upload";
+  const contentType = input.file.type || "application/octet-stream";
+  const upload = await formsOf(client).createUpload(input.formId, {
+    field: input.field,
+    filename,
+    contentType,
+    size: input.file.size,
+  });
+  const response = await fetch(upload.url, {
+    method: upload.method ?? "PUT",
+    headers: { "Content-Type": contentType, ...(upload.headers ?? {}) },
+    body: input.file,
+  });
+  if (!response.ok) {
+    throw new FormsClientError("The file could not be uploaded.", { details: { status: response.status, field: input.field } });
   }
+  return {
+    key: upload.token ?? "",
+    url: upload.url.split("?")[0] ?? upload.url,
+    filename,
+    mimeType: contentType,
+    size: input.file.size,
+  };
+}
 
-  const baseUrl = parseBaseUrl(options.baseUrl);
-  const endpoints = {
-    ...defaultEndpoints,
-    ...options.endpoints,
+/**
+ * CMS forms on the Channel API: read a form with its fields, submit it (captcha checked by Ominity) and upload files.
+ * Works with the publishable key, in the browser and on the server.
+ */
+export function createFormsClient(options: FormsClientOptions = {}): FormsClient {
+  let created: ChannelClient | undefined = options.client;
+  const channel = (): ChannelClient => {
+    if (created) return created;
+    if (!options.config) {
+      throw new FormsClientError("createFormsClient needs `client` or `config` ({ url, publishableKey }).");
+    }
+    return (created = new ChannelClient({ baseUrl: options.config.url, key: options.config.publishableKey, modules: [formsModule()] }));
   };
   const normalizers = mergeNormalizers(options.normalizers);
   const debug = createFormsDebugLogger(options.debug, "forms-client");
 
-  const request = async (
-    endpoint: string,
-    input: {
-      method: "GET" | "POST";
-      locale?: string | undefined;
-      requestId?: string | undefined;
-      query?: Readonly<Record<string, string>> | undefined;
-      body?: unknown;
-      allowNotFound?: boolean | undefined;
-    },
-  ): Promise<Response> => {
-    const query = input.query ?? {};
-    const url = buildUrl(baseUrl, endpoint, query);
-    const headers = buildCommonHeaders({
-      apiKey: options.apiKey,
-      locale: input.locale,
-      requestId: input.requestId,
-      headers: options.headers,
-    });
-
-    if (input.method !== "GET") {
-      headers.set("Content-Type", "application/json");
-    }
-
-    debug.emit("debug", "Requesting forms endpoint", {
-      method: input.method,
-      url,
-      query,
-      headers: Object.fromEntries(headers.entries()),
-    });
-
-    let response: Response;
-    try {
-      response = await fetchImpl(url, {
-        method: input.method,
-        headers,
-        ...(typeof input.body !== "undefined" ? { body: JSON.stringify(input.body) } : {}),
-      });
-    } catch (error) {
-      debug.emit("error", "Forms request failed", {
-        method: input.method,
-        url,
-        query,
-        error,
-      });
-
-      throw new FormsClientError("Forms request failed", {
-        cause: error,
-        details: {
-          method: input.method,
-          url,
-          query,
-        },
-      });
-    }
-
-    if (input.allowNotFound && response.status === 404) {
-      return response;
-    }
-
-    if (!response.ok) {
-      throw new FormsClientError("Forms request returned non-success status", {
-        code: "FORMS_CLIENT_RESPONSE_INVALID",
-        details: {
-          method: input.method,
-          url,
-          query,
-          status: response.status,
-        },
-      });
-    }
-
-    return response;
-  };
-
   return {
-    async getFormById(input: FormsGetFormByIdInput): Promise<OminityForm | null> {
+    async getFormById(input) {
       if (input.formId <= 0 || !Number.isInteger(input.formId)) {
-        throw new FormsClientError("Invalid formId provided.", {
-          code: "FORMS_CLIENT_RESPONSE_INVALID",
+        throw new FormsClientError("Invalid formId provided.", { code: "FORMS_CLIENT_RESPONSE_INVALID", details: { formId: input.formId } });
+      }
+      let payload: unknown;
+      if (options.adapter?.getFormById) {
+        payload = await options.adapter.getFormById(input);
+      } else {
+        const language = resolveApiLanguage(input.locale);
+        const preview = typeof input.preview === "string" ? input.preview : undefined;
+        const client = channel();
+        const scoped = language || preview ? client.withContext({ ...(language ? { language } : {}), ...(preview ? { preview } : {}) }) : client;
+        try {
+          payload = await formsOf(scoped).get(input.formId, { include: input.include ?? "fields" }, {
+            ...(input.requestId ? { headers: { "X-Request-Id": input.requestId } } : {}),
+          });
+        } catch (error) {
+          if (error instanceof OminityApiError && error.status === 404) return null;
+          debug.emit("error", "Forms request failed", { formId: input.formId, error });
+          throw new FormsClientError("Forms request failed", { cause: error, details: { formId: input.formId } });
+        }
+      }
+      return payload === null ? null : normalizers.form(payload);
+    },
+
+    async submit(input) {
+      if (options.adapter?.submit) return options.adapter.submit(input);
+      try {
+        return await formsOf(channel()).submit(input.payload.formId, {
+          data: input.payload.data,
+          ...(input.payload.recaptchaToken ? { recaptchaToken: input.payload.recaptchaToken } : {}),
+        }, input.requestId ? { headers: { "X-Request-Id": input.requestId } } : undefined);
+      } catch (error) {
+        throw new FormsClientError(error instanceof OminityApiError ? error.detail || error.title : "The form could not be submitted.", {
+          cause: error,
           details: {
-            formId: input.formId,
+            formId: input.payload.formId,
+            ...(error instanceof OminityApiError ? { status: error.status, code: error.code, ...(error.fields ? { fields: error.fields } : {}) } : {}),
           },
         });
       }
-
-      const payload = options.adapter?.getFormById
-        ? await options.adapter.getFormById(input)
-        : await (async () => {
-          const response = await request(`${endpoints.forms}/${input.formId}`, {
-            method: "GET",
-            locale: input.locale,
-            requestId: input.requestId,
-            query: buildQuery({
-              include: input.include,
-              preview: input.preview,
-            }),
-            allowNotFound: true,
-          });
-
-          if (response.status === 404) {
-            return null;
-          }
-
-          return parseResponseBody(response);
-        })();
-
-      if (payload === null) {
-        return null;
-      }
-
-      return normalizers.form(payload);
     },
 
-    async getForms(input: FormsGetFormsInput = {}): Promise<ReadonlyArray<OminityForm>> {
-      const payload = options.adapter?.getForms
-        ? await options.adapter.getForms(input)
-        : await (async () => {
-          const response = await request(endpoints.forms, {
-            method: "GET",
-            locale: input.locale,
-            requestId: input.requestId,
-            query: buildQuery({
-              include: input.include,
-              preview: input.preview,
-              query: input.query,
-            }),
-          });
-
-          return parseResponseBody(response);
-        })();
-
-      return normalizers.forms(payload);
-    },
-
-    async submit(input: FormsSubmitInput): Promise<unknown> {
-      if (options.adapter?.submit) {
-        return options.adapter.submit(input);
-      }
-
-      const response = await request(endpoints.submissions, {
-        method: "POST",
-        requestId: input.requestId,
-        body: input.payload,
-      });
-
-      return parseResponseBody(response);
-    },
+    upload: (input) => uploadFormFile(channel(), input),
   };
 }
 

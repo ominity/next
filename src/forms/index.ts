@@ -1,5 +1,5 @@
 export { default as FormRenderer } from "./FormRenderer.js";
-export { createFormsClient } from "./client.js";
+export { createFormsClient, formsOf, uploadFormFile } from "./client.js";
 export {
   normalizeOminityForm,
   normalizeOminityForms,
@@ -71,9 +71,8 @@ export type {
   FormsClient,
   FormsClientAdapter,
   FormsClientDebugOptions,
-  FormsClientEndpoints,
   FormsGetFormByIdInput,
-  FormsGetFormsInput,
+  FormsUploadInput,
   FormsSubmitInput,
   FormsClientOptions,
   FormsResponseNormalizers,
@@ -87,15 +86,3 @@ export type { ShadcnFormAdaptersInput } from "./shadcn.js";
 export { tailwindDefaultTheme } from "./themes/tailwindDefault.js";
 export { unstyledTheme } from "./themes/unstyled.js";
 export { loungeDepotFormTheme } from "./themes/loungeDepot.js";
-export { createOminityFormSubmitHandler } from "./server/submitHandler.js";
-export {
-  createOminityFormSubmitRouteHandler,
-  createOminityFormSubmissionUpdateRouteHandler,
-  createOminityFormUploadPresignRouteHandler,
-} from "./server/route-handlers.js";
-export type {
-  CreateOminityFormSubmitRouteHandlerConfig,
-  CreateOminityFormSubmissionUpdateRouteHandlerConfig,
-  CreateOminityFormUploadPresignRouteHandlerConfig,
-  OminityRequestLanguageResolver,
-} from "./server/route-handlers.js";

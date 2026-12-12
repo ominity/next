@@ -538,13 +538,14 @@ export function normalizeMenus(input: unknown): ReadonlyArray<CmsMenu> {
   return source.map((entry, index) => {
     const value = isRecord(entry) ? entry : {};
     const locale = normalizeLocaleCode(asString(value.locale) ?? "en");
-    const items = asArray(value.items ?? value.menu_items).map((item, itemIndex) =>
+    const rendered = isRecord(value.rendered) ? value.rendered.items : value.rendered;
+    const items = asArray(value.items ?? value.menu_items ?? rendered).map((item, itemIndex) =>
       normalizeMenuItem(item, `${index}.${itemIndex}`),
     );
 
     return {
       id: withDefaultId("menu", `${index}`, asString(value.id) ?? asString(value.uuid)),
-      key: asString(value.key) ?? asString(value.slug) ?? `menu-${index}`,
+      key: asString(value.key) ?? asString(value.identifier) ?? asString(value.slug) ?? `menu-${index}`,
       locale,
       items,
     };
