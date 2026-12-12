@@ -103,7 +103,7 @@ export interface OminityForm {
   updatedAt: string;
   createdAt: string;
   _embedded: {
-    form_fields: OminityFormField[];
+    formFields: OminityFormField[];
   };
 }
 

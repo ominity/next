@@ -91,7 +91,7 @@ const normalizeTabIndex = (input: unknown): number | undefined => {
 export const deriveFormRecaptchaConfig = (
   form: OminityForm,
 ): RecaptchaConfig | undefined => {
-  const recaptchaField = form?._embedded?.form_fields?.find(
+  const recaptchaField = form?._embedded?.formFields?.find(
     (field) => field.type === "recaptcha",
   );
   if (!recaptchaField) {

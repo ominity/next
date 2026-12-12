@@ -112,7 +112,7 @@ export function useUser() {
     recoveryCodes: (): Promise<ReadonlyArray<RecoveryCode>> => run(async () => (await sdk.account.recoveryCodes()).items),
     /** Replaces the recovery codes and returns the new ones in full (the only time they are). Needs a recent sign-in. */
     regenerateRecoveryCodes: (): Promise<ReadonlyArray<RecoveryCode>> => run(async () =>
-      (await sdk.account.regenerateRecoveryCodes(NO_RETRIES))._embedded.user_recovery_codes),
+      (await sdk.account.regenerateRecoveryCodes(NO_RETRIES))._embedded.userRecoveryCodes),
     refreshMfa: mfa.refresh,
   };
 }

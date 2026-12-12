@@ -96,7 +96,7 @@ test("a sign-in with MFA keeps the MFA token server-side until the second step",
   const send = await handlers().POST(post("mfa/send", { method: "sms" }, flow));
   assert.equal(send.status, 200);
   const sent = api.calls.find((call) => call.path === "auth/mfa/send").body;
-  assert.deepEqual([sent.mfa_token, sent.method, sent.client_id], ["mfa_secret", "sms", "storefront"]);
+  assert.deepEqual([sent.mfaToken, sent.method, sent.clientId], ["mfa_secret", "sms", "storefront"]);
 
   const wrong = await handlers().POST(post("mfa/verify", { method: "authenticator", code: "000000" }, flow));
   assert.equal(wrong.status, 400);
@@ -234,9 +234,9 @@ test("social sign-in asks Ominity for the provider URL with a PKCE challenge", a
   assert.equal(response.status, 303);
   assert.equal(response.headers.get("location"), "https://accounts.provider.test/authorize?x=1");
   const body = api.calls[0].body;
-  assert.equal(body.code_challenge_method, "S256");
-  assert.equal(body.redirect_uri, `${SITE}/api/auth/callback`);
-  assert.ok(body.state && body.code_challenge);
+  assert.equal(body.codeChallengeMethod, "S256");
+  assert.equal(body.redirectUri, `${SITE}/api/auth/callback`);
+  assert.ok(body.state && body.codeChallenge);
 });
 
 test("a sign-up that needs verification waits for the emailed code, which confirms the address and signs in", async (t) => {

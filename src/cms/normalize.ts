@@ -832,22 +832,16 @@ export function normalizeChannel(input: unknown): CmsChannel {
     ? value.defaultLanguage
     : isRecord(value._embedded) && isRecord(value._embedded.defaultLanguage)
       ? value._embedded.defaultLanguage
-      : isRecord(value._embedded) && isRecord(value._embedded.default_language)
-        ? value._embedded.default_language
       : undefined;
   const defaultCountry = isRecord(value.defaultCountry)
     ? value.defaultCountry
     : isRecord(value._embedded) && isRecord(value._embedded.defaultCountry)
       ? value._embedded.defaultCountry
-      : isRecord(value._embedded) && isRecord(value._embedded.default_country)
-        ? value._embedded.default_country
       : undefined;
   const defaultCurrency = isRecord(value.defaultCurrency)
     ? value.defaultCurrency
     : isRecord(value._embedded) && isRecord(value._embedded.defaultCurrency)
       ? value._embedded.defaultCurrency
-      : isRecord(value._embedded) && isRecord(value._embedded.default_currency)
-        ? value._embedded.default_currency
       : undefined;
 
   const defaultLanguageCode = defaultLanguage ? asString(defaultLanguage.code) : undefined;
@@ -892,7 +886,7 @@ export function normalizeChannel(input: unknown): CmsChannel {
     const url = asString(entry.url);
     return url ? [{ id: asId(entry.id), url }] : [];
   });
-  const paymentMethods = asArray(embedded?.payment_methods).flatMap((entry) => {
+  const paymentMethods = asArray(embedded?.paymentMethods).flatMap((entry) => {
     if (!isRecord(entry)) {
       return [];
     }
@@ -913,7 +907,7 @@ export function normalizeChannel(input: unknown): CmsChannel {
         : {}),
     }];
   });
-  const shippingMethods = asArray(embedded?.shipping_methods).flatMap((entry) => {
+  const shippingMethods = asArray(embedded?.shippingMethods).flatMap((entry) => {
     if (!isRecord(entry)) {
       return [];
     }

@@ -250,7 +250,7 @@ function normalizeEmbeddedFields(
   formId: number,
 ): OminityFormField[] {
   const embedded = isRecord(form._embedded) ? form._embedded : null;
-  const fieldsSource = embedded?.form_fields;
+  const fieldsSource = embedded?.formFields;
   const fields = asArray(fieldsSource);
 
   return fields.map((field, index) => normalizeField(field, index, formId));
@@ -312,7 +312,7 @@ export function normalizeOminityForm(input: unknown): OminityForm {
     updatedAt: asString(source.updatedAt) ?? "",
     createdAt: asString(source.createdAt) ?? "",
     _embedded: {
-      form_fields: normalizeEmbeddedFields(source, id),
+      formFields: normalizeEmbeddedFields(source, id),
     },
   };
 }

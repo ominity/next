@@ -217,6 +217,8 @@ Same members; ids are numbers and the models are the SDK's `Passkey`.
 - `FormRenderer` submits to the Channel API without a `submitUrl` (was `/api/forms/submit`); file fields upload at
   submit. `fileUploadUrl` is no longer used.
 - `FileFieldValue.key` holds the storage key of the upload.
+- A form's fields are in `form._embedded.formFields` (was `form._embedded.form_fields`), like every `_embedded` name
+  of the Channel API.
 
 ## 10. Tracking
 

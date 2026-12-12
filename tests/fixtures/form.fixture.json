@@ -10,7 +10,7 @@
     "updatedAt": "2025-01-20T10:00:00.000Z",
     "createdAt": "2025-01-01T10:00:00.000Z",
     "_embedded": {
-      "form_fields": [
+      "formFields": [
         {
           "resource": "form_field",
           "id": 201,

@@ -777,7 +777,7 @@ const FormRenderer = <T,>({
   );
 
   const allFields = useMemo(() => {
-    const incoming = form?._embedded?.form_fields ?? [];
+    const incoming = form?._embedded?.formFields ?? [];
     return sortFields(incoming);
   }, [form]);
 

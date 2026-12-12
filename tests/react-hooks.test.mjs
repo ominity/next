@@ -62,8 +62,8 @@ function routes() {
       state.quantity = 0;
       return json({ status: 502, code: "bad_gateway", title: "Bad Gateway", detail: "The request could not be completed." }, 502);
     }
-    if (url === "commerce/carts/cart_1/shipping-methods") return json({ _embedded: { shipping_methods: [] }, count: 0, _links: {} });
-    if (url === "commerce/payment-methods") return json({ _embedded: { payment_methods: [] }, count: 0, _links: {} });
+    if (url === "commerce/carts/cart_1/shipping-methods") return json({ _embedded: { shippingMethods: [] }, count: 0, _links: {} });
+    if (url === "commerce/payment-methods") return json({ _embedded: { paymentMethods: [] }, count: 0, _links: {} });
     if (url === "commerce/carts/cart_1/checkout") {
       state.quantity = 0;
       return json({ resource: "order", id: 501, number: "ORD-501", totalAmount: amount("18.00") }, 201);

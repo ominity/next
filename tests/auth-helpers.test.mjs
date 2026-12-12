@@ -51,7 +51,7 @@ test("listOminitySocialProviders returns the channel's providers with only their
   resetOminityServerClients();
   const api = fakeChannelApi({
     "GET auth/social-providers": () => hal({
-      _embedded: { social_providers: [{ resource: "social_provider", id: 4, provider: "google", name: "Google", icon: null, clientSecret: "never" }] },
+      _embedded: { socialProviders: [{ resource: "social_provider", id: 4, provider: "google", name: "Google", icon: null, clientSecret: "never" }] },
       count: 1,
       _links: {},
     }),

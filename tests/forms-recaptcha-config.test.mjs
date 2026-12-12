@@ -36,7 +36,7 @@ test("deriveFormRecaptchaConfig returns config from recaptcha form field", async
 
 test("deriveFormRecaptchaConfig supports enterprise score-based payloads", async () => {
   const fixture = await readFixture("form.fixture.json");
-  fixture.data._embedded.form_fields[2].options = {
+  fixture.data._embedded.formFields[2].options = {
     provider: "enterprise",
     version: "v3",
     siteKey: "enterprise-site-key",

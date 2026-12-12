@@ -34,8 +34,8 @@ test("FormRenderer keeps v3 recaptcha hidden", async () => {
 
 test("FormRenderer renders v2 checkbox recaptcha inside the normal field flow", async () => {
   const fixture = await readFixture("form.fixture.json");
-  fixture.data._embedded.form_fields[2].helper = "Prove that you are human.";
-  fixture.data._embedded.form_fields[2].options = {
+  fixture.data._embedded.formFields[2].helper = "Prove that you are human.";
+  fixture.data._embedded.formFields[2].options = {
     version: "v2_checkbox",
     siteKey: "public-site-key",
   };

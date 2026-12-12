@@ -34,14 +34,14 @@ test("normalizeMetadataLocale resolves locale codes to language codes", () => {
 
 test("buildMetadataPayload excludes server-enriched keys", async () => {
   const fixture = await readFixture("form.fixture.json");
-  fixture.data._embedded.form_fields[1].options = [
+  fixture.data._embedded.formFields[1].options = [
     "page_url",
     "locale",
     "ip_address",
     "user_agent",
   ];
   const form = normalizeOminityForm(fixture);
-  const metadataField = form._embedded.form_fields.find((field) => field.type === "metadata");
+  const metadataField = form._embedded.formFields.find((field) => field.type === "metadata");
 
   assert.ok(metadataField);
 
@@ -58,7 +58,7 @@ test("buildMetadataPayload excludes server-enriched keys", async () => {
 
 test("FormRenderer does not render hidden metadata inputs for server-enriched keys", async () => {
   const fixture = await readFixture("form.fixture.json");
-  fixture.data._embedded.form_fields[1].options = [
+  fixture.data._embedded.formFields[1].options = [
     "page_url",
     "locale",
     "ip_address",
