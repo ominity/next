@@ -1,276 +1,129 @@
-import { AuthClientError } from "../cms/errors.js";
-import type { AuthSession, OAuthTokenResponse } from "./types.js";
-import { expiresAtFromTokenResponse } from "./password-grant.js";
+/**
+ * The signed-in user's tokens, sealed into an HttpOnly cookie (AES-256-GCM, key derived from
+ * `OMINITY_SESSION_SECRET`). The browser never sees the tokens: route handlers read the cookie, refresh the tokens and
+ * attach the access token to Channel API calls (decision C2 of the client plan).
+ */
 
-function toBase64Url(input: string): string {
-  if (typeof btoa !== "function") {
-    throw new AuthClientError("Global btoa is not available in this runtime.");
-  }
+import { OminityNextConfigurationError } from "../config.js";
 
-  const bytes = new TextEncoder().encode(input);
-  let binary = "";
-  bytes.forEach((value) => {
-    binary += String.fromCharCode(value);
-  });
-
-  return btoa(binary)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
+export interface OminitySession {
+  readonly accessToken: string;
+  readonly refreshToken?: string | undefined;
+  /** When the access token expires (epoch milliseconds). */
+  readonly expiresAt: number;
+  /** The user, once known (`GET account`). */
+  readonly userId?: number | undefined;
+  /** When the user signed in (epoch milliseconds); kept across refreshes. */
+  readonly signedInAt: number;
 }
 
-function toBase64UrlFromBytes(bytes: Uint8Array): string {
-  if (typeof btoa !== "function") {
-    throw new AuthClientError("Global btoa is not available in this runtime.");
-  }
-
-  let binary = "";
-  bytes.forEach((value) => {
-    binary += String.fromCharCode(value);
-  });
-
-  return btoa(binary)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
+/** The token answer of `POST auth/token` (snake case, as the API sends it). */
+export interface OminityTokenAnswer {
+  readonly access_token: string;
+  readonly refresh_token?: string | undefined;
+  readonly expires_in?: number | undefined;
 }
 
-function fromBase64Url(input: string): string {
-  if (typeof atob !== "function") {
-    throw new AuthClientError("Global atob is not available in this runtime.");
-  }
+export const OMINITY_SESSION_MIN_SECRET_LENGTH = 32;
+const SEAL_VERSION = "o3";
+const DEFAULT_TOKEN_LIFETIME_SECONDS = 3600;
 
-  const normalized = input
-    .replace(/-/g, "+")
-    .replace(/_/g, "/");
-  const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
 
-  const binary = atob(padded);
+function base64UrlToBytes(value: string): Uint8Array<ArrayBuffer> {
+  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(normalized + "=".repeat((4 - (normalized.length % 4)) % 4));
   const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+function webCrypto(): Crypto {
+  if (typeof globalThis.crypto?.subtle === "object") return globalThis.crypto;
+  throw new OminityNextConfigurationError("The Web Crypto API is not available in this runtime.");
+}
+
+const keyCache = new Map<string, Promise<CryptoKey>>();
+
+/** The AES key of a secret; cached per secret (bounded: a process has one or two secrets). */
+function sealingKey(secret: string): Promise<CryptoKey> {
+  if (secret.length < OMINITY_SESSION_MIN_SECRET_LENGTH) {
+    throw new OminityNextConfigurationError(`OMINITY_SESSION_SECRET must be at least ${OMINITY_SESSION_MIN_SECRET_LENGTH} characters.`);
   }
-
-  return new TextDecoder().decode(bytes);
+  let key = keyCache.get(secret);
+  if (!key) {
+    if (keyCache.size > 8) keyCache.clear();
+    key = (async () => {
+      const crypto = webCrypto();
+      const material = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`ominity-next-session:${secret}`));
+      return crypto.subtle.importKey("raw", material, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+    })();
+    keyCache.set(secret, key);
+  }
+  return key;
 }
 
-export function createAuthSession(
-  token: OAuthTokenResponse,
-  options: {
-    now?: Date;
-    userId?: number;
-    email?: string;
-  } = {},
-): AuthSession {
-  const expiresAt = Date.parse(token.expiresAt);
-
-  return {
-    accessToken: token.accessToken,
-    ...(typeof token.refreshToken === "string" ? { refreshToken: token.refreshToken } : {}),
-    tokenType: token.tokenType,
-    expiresAt: Number.isFinite(expiresAt) ? token.expiresAt : expiresAtFromTokenResponse(token),
-    ...(typeof options.userId === "number" ? { userId: options.userId } : {}),
-    ...(typeof options.email === "string" ? { email: options.email } : {}),
-  };
+/** Encrypts any JSON value: `o3.<iv>.<ciphertext>` (base64url). */
+export async function sealOminityValue(value: unknown, secret: string): Promise<string> {
+  const crypto = webCrypto();
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plain = new TextEncoder().encode(JSON.stringify(value));
+  const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await sealingKey(secret), plain));
+  return `${SEAL_VERSION}.${bytesToBase64Url(iv)}.${bytesToBase64Url(cipher)}`;
 }
 
-export function encodeAuthSession(session: AuthSession): string {
-  return toBase64Url(JSON.stringify(session));
-}
-
-export function decodeAuthSession(input: string): AuthSession {
-  let payload: unknown;
+/** Decrypts a value of {@link sealOminityValue}; null when it was tampered with, sealed with another secret or unreadable. */
+export async function unsealOminityValue<T = unknown>(sealed: string | null | undefined, secret: string): Promise<T | null> {
+  if (typeof sealed !== "string") return null;
+  const [version, iv, cipher, extra] = sealed.split(".");
+  if (version !== SEAL_VERSION || !iv || !cipher || extra !== undefined) return null;
+  const key = await sealingKey(secret);
   try {
-    payload = JSON.parse(fromBase64Url(input));
-  } catch (error) {
-    throw new AuthClientError("Failed to decode auth session.", {
-      cause: error,
-    });
+    const plain = await webCrypto().subtle.decrypt({ name: "AES-GCM", iv: base64UrlToBytes(iv) }, key, base64UrlToBytes(cipher));
+    return JSON.parse(new TextDecoder().decode(plain)) as T;
+  } catch {
+    return null;
   }
+}
 
-  if (typeof payload !== "object" || payload === null) {
-    throw new AuthClientError("Decoded auth session has invalid shape.");
-  }
-
-  const record = payload as Record<string, unknown>;
-  if (typeof record.accessToken !== "string") {
-    throw new AuthClientError("Decoded auth session missing accessToken.");
-  }
-
-  if (typeof record.tokenType !== "string") {
-    throw new AuthClientError("Decoded auth session missing tokenType.");
-  }
-
-  if (typeof record.expiresAt !== "string") {
-    throw new AuthClientError("Decoded auth session missing expiresAt.");
-  }
-
+/** A session from a token answer; a refresh keeps `signedInAt` and `userId` of the previous session. */
+export function createOminitySession(
+  tokens: OminityTokenAnswer,
+  previous?: Pick<OminitySession, "signedInAt" | "userId" | "refreshToken"> | null,
+  now: number = Date.now(),
+): OminitySession {
+  const lifetime = typeof tokens.expires_in === "number" && tokens.expires_in > 0 ? tokens.expires_in : DEFAULT_TOKEN_LIFETIME_SECONDS;
+  const refreshToken = tokens.refresh_token ?? previous?.refreshToken;
   return {
-    accessToken: record.accessToken,
-    tokenType: record.tokenType,
-    expiresAt: record.expiresAt,
-    ...(typeof record.refreshToken === "string" ? { refreshToken: record.refreshToken } : {}),
-    ...(typeof record.userId === "number" ? { userId: record.userId } : {}),
-    ...(typeof record.email === "string" ? { email: record.email } : {}),
-    ...(record.mfaPending === true ? { mfaPending: true } : {}),
+    accessToken: tokens.access_token,
+    ...(refreshToken ? { refreshToken } : {}),
+    expiresAt: now + lifetime * 1000,
+    ...(typeof previous?.userId === "number" ? { userId: previous.userId } : {}),
+    signedInAt: previous?.signedInAt ?? now,
   };
 }
 
-export interface AuthSessionSealOptions {
-  readonly secret: string;
-  readonly version?: string;
-  readonly minSecretLength?: number;
+/** True when the access token has expired, or expires within `skewMs`. */
+export function isOminitySessionExpired(session: Pick<OminitySession, "expiresAt">, skewMs = 0, now: number = Date.now()): boolean {
+  return !Number.isFinite(session.expiresAt) || now + skewMs >= session.expiresAt;
 }
 
-export interface AuthSessionUnsealOptions extends AuthSessionSealOptions {
-  readonly expectedVersion?: string;
+function isSession(value: unknown): value is OminitySession {
+  const record = value as Partial<OminitySession> | null;
+  return typeof record === "object" && record !== null
+    && typeof record.accessToken === "string" && record.accessToken.length > 0
+    && typeof record.expiresAt === "number" && typeof record.signedInAt === "number";
 }
 
-export const DEFAULT_AUTH_SESSION_TOKEN_VERSION = "v1";
-export const DEFAULT_AUTH_SESSION_MIN_SECRET_LENGTH = 32;
-
-function ensureNonEmptyString(value: string, field: string): string {
-  const normalized = value.trim();
-  if (normalized.length === 0) {
-    throw new AuthClientError(`${field} must be a non-empty string.`, {
-      details: {
-        field,
-      },
-    });
-  }
-
-  return normalized;
+export function sealOminitySession(session: OminitySession, secret: string): Promise<string> {
+  return sealOminityValue(session, secret);
 }
 
-function resolveSigningSecret(options: AuthSessionSealOptions): string {
-  const secret = ensureNonEmptyString(options.secret, "secret");
-  const minSecretLength = options.minSecretLength ?? DEFAULT_AUTH_SESSION_MIN_SECRET_LENGTH;
-
-  if (secret.length < minSecretLength) {
-    throw new AuthClientError("secret does not meet minimum length requirements.", {
-      details: {
-        minSecretLength,
-      },
-    });
-  }
-
-  return secret;
-}
-
-function resolveWebCrypto(): Crypto {
-  if (typeof globalThis.crypto === "object" && globalThis.crypto !== null) {
-    return globalThis.crypto;
-  }
-
-  throw new AuthClientError("Web Crypto API is not available in this runtime.");
-}
-
-function toUint8(input: string): Uint8Array {
-  return new TextEncoder().encode(input);
-}
-
-function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  const { buffer, byteOffset, byteLength } = bytes;
-  if (buffer instanceof ArrayBuffer) {
-    return buffer.slice(byteOffset, byteOffset + byteLength);
-  }
-
-  const copy = new ArrayBuffer(byteLength);
-  new Uint8Array(copy).set(bytes);
-  return copy;
-}
-
-async function signSessionPayload(
-  input: string,
-  options: AuthSessionSealOptions,
-): Promise<string> {
-  const secret = resolveSigningSecret(options);
-  const webCrypto = resolveWebCrypto();
-  const key = await webCrypto.subtle.importKey(
-    "raw",
-    toArrayBuffer(toUint8(secret)),
-    {
-      name: "HMAC",
-      hash: "SHA-256",
-    },
-    false,
-    ["sign"],
-  );
-
-  const signature = await webCrypto.subtle.sign("HMAC", key, toArrayBuffer(toUint8(input)));
-  return toBase64UrlFromBytes(new Uint8Array(signature));
-}
-
-function timingSafeEqual(left: string, right: string): boolean {
-  const maxLength = Math.max(left.length, right.length);
-  let diff = left.length ^ right.length;
-
-  for (let index = 0; index < maxLength; index += 1) {
-    const leftCode = index < left.length ? left.charCodeAt(index) : 0;
-    const rightCode = index < right.length ? right.charCodeAt(index) : 0;
-    diff |= leftCode ^ rightCode;
-  }
-
-  return diff === 0;
-}
-
-export async function sealAuthSession(
-  session: AuthSession,
-  options: AuthSessionSealOptions,
-): Promise<string> {
-  const version = options.version ?? DEFAULT_AUTH_SESSION_TOKEN_VERSION;
-  const encodedPayload = encodeAuthSession(session);
-  const signingInput = `${version}.${encodedPayload}`;
-  const signature = await signSessionPayload(signingInput, options);
-
-  return `${signingInput}.${signature}`;
-}
-
-export async function verifyAuthSessionSignature(
-  input: string,
-  options: AuthSessionSealOptions,
-): Promise<boolean> {
-  const [version, payload, signature, extra] = input.split(".");
-  if (!version || !payload || !signature || extra) {
-    return false;
-  }
-
-  const expectedSignature = await signSessionPayload(`${version}.${payload}`, options);
-  return timingSafeEqual(signature, expectedSignature);
-}
-
-export async function unsealAuthSession(
-  input: string,
-  options: AuthSessionUnsealOptions,
-): Promise<AuthSession> {
-  const [version, payload, signature, extra] = input.split(".");
-  if (!version || !payload || !signature || extra) {
-    throw new AuthClientError("Signed auth session has invalid format.");
-  }
-
-  const expectedVersion = options.expectedVersion ?? options.version ?? DEFAULT_AUTH_SESSION_TOKEN_VERSION;
-  if (version !== expectedVersion) {
-    throw new AuthClientError("Signed auth session has unsupported token version.", {
-      details: {
-        version,
-        expectedVersion,
-      },
-    });
-  }
-
-  const expectedSignature = await signSessionPayload(`${version}.${payload}`, options);
-  if (!timingSafeEqual(signature, expectedSignature)) {
-    throw new AuthClientError("Signed auth session signature is invalid.");
-  }
-
-  return decodeAuthSession(payload);
-}
-
-export function isAuthSessionExpired(session: AuthSession, now: Date = new Date()): boolean {
-  const expiresAt = Date.parse(session.expiresAt);
-  if (!Number.isFinite(expiresAt)) {
-    return true;
-  }
-
-  return now.getTime() >= expiresAt;
+export async function unsealOminitySession(sealed: string | null | undefined, secret: string): Promise<OminitySession | null> {
+  const value = await unsealOminityValue(sealed, secret);
+  return isSession(value) ? value : null;
 }

@@ -1,9 +1,6 @@
 "use client";
 
-import type { User } from "@ominity/api-typescript/models/identity/users/user";
-import type { UserMfaMethod } from "@ominity/api-typescript/models/identity/user-mfa-method";
-import type { UserCreateInput } from "@ominity/api-typescript/models/operations";
-import type { SocialProvider } from "@ominity/api-typescript/models/settings/social-provider";
+import type { EmailCodeSent } from "@ominity/api-typescript/channel";
 import {
   createContext,
   useCallback,
@@ -16,29 +13,27 @@ import {
 } from "react";
 
 import { OminityActionError } from "../actions/client.js";
-import type { OminityAuthState } from "../auth/server/route-handlers.js";
+import { pathWithReturnTo } from "../auth/return-to.js";
+import type { OminityAuthState, OminityAuthUser, OminitySignUpInput, OminitySocialProvider } from "../auth/types.js";
 import { toOminitySdkError } from "../sdk/errors.js";
+import { useOminityClients } from "../sdk/react.js";
 import { jsonBody, requestRoute } from "./http.js";
 import { getPasskeyCredential, type OminityPasskeyOptionsJSON } from "./webauthn.js";
 
-export type { OminityAuthState };
+export type { OminityAuthState, OminityAuthUser, OminitySignUpInput, OminitySocialProvider };
 
 export type OminityAuthStatus = "loading" | OminityAuthState["status"];
 
-export type OminitySocialProvider = Pick<SocialProvider, "id" | "provider" | "name" | "icon" | "isEnabled">;
-
 export interface OminityAuthContextValue {
-  /** `mfa_required` after a password sign-in of a user with MFA, until `verifyMfa` or `verifyRecoveryCode`. */
+  /** `loading` until the first answer of `GET /api/auth/me`. */
   readonly status: OminityAuthStatus;
   readonly ready: boolean;
-  readonly user: User | null;
+  /** The signed-in user (`GET account`), null otherwise. */
+  readonly user: OminityAuthUser | null;
   readonly expiresAt: string | null;
-  /** The methods that can complete a pending sign-in. */
-  readonly mfaMethods: ReadonlyArray<UserMfaMethod>;
-  /**
-   * After a password sign-up, or a password sign-in of an account that hasn't verified its email: where the code went
-   * and when another can be sent, until `verifyEmailCode` signs in (`status` is `verification_required`).
-   */
+  /** During `mfa_required`: the methods the user can finish with (`authenticator`, `sms`, `email`, …). */
+  readonly mfaMethods: ReadonlyArray<string>;
+  /** During `verification_required`: the address a verification email went to. */
   readonly verification: {
     readonly email: string;
     readonly expiresAt: string | null;
@@ -46,49 +41,56 @@ export interface OminityAuthContextValue {
   } | null;
   readonly pending: boolean;
   readonly error: OminityActionError | null;
+  /** Password sign-in; answers `mfa_required` when a second step is needed. */
   signIn(input: { readonly email: string; readonly password: string }): Promise<OminityAuthState>;
   /**
-   * Creates the account. By default it has to verify its email first (`verification_required`: Ominity emailed a
-   * sign-up code, `verifyEmailCode` signs in); with `verifyEmailOnRegister: false` on the server it signs in at once.
+   * Sign-up. Signs in straight away when the channel needs no verification, otherwise answers
+   * `verification_required` (the email holds a link to `confirmEmailVerification`).
    */
-  register(input: Pick<UserCreateInput, "firstName" | "email" | "password"> & Partial<Pick<UserCreateInput, "lastName">>): Promise<OminityAuthState>;
+  register(input: OminitySignUpInput & { readonly redirectUrl?: string | undefined }): Promise<OminityAuthState>;
+  /** Sends a verification email again. */
+  resendVerification(input: { readonly email: string; readonly redirectUrl?: string | undefined }): Promise<void>;
+  /** Confirms the email from a verification link (`token`, `email` from its query). */
+  confirmEmailVerification(input: { readonly token: string; readonly email?: string | undefined }): Promise<OminityAuthState>;
   /**
-   * Emails a 6-digit code: a sign-in code when the email has an account, a signup code otherwise (the answer is the
-   * same). The email links to the site's `emailCodePath` with `#email=…&code=…`.
+   * Emails a sign-in code (and a link to `redirectUrl` with `?email=&code=`, if given). Called straight on the
+   * Channel API with the publishable key.
    */
-  sendEmailCode(email: string): Promise<{ readonly expiresAt: string; readonly resendAvailableAt: string }>;
-  /** Signs in with an emailed code; a signup code creates the user (verified email, no password). */
+  sendEmailCode(email: string, options?: { readonly redirectUrl?: string | undefined }): Promise<{ readonly expiresAt: string; readonly resendAvailableAt: string }>;
   verifyEmailCode(input: { readonly email: string; readonly code: string }): Promise<OminityAuthState>;
   /**
-   * Email-first sign-in: whether this email can sign in with a passkey on this site. An unknown email answers `false`
-   * too. When `true`, the challenge is kept, so `signInWithPasskey({ email })` opens the prompt without another call.
+   * Email-first sign-in: whether the email has a passkey on this site. The challenge is kept for the
+   * `signInWithPasskey({ email })` that usually follows.
    */
   checkPasskeys(email: string): Promise<{ readonly hasPasskeys: boolean }>;
   /**
-   * Signs in with a passkey: opens the browser's passkey prompt and finishes the sign-in (no MFA step; a passkey is
-   * two factors). With `email`, only that user's passkeys are offered; without, any passkey for this site. With
-   * `conditional`, the prompt is the email field's autofill (`autocomplete="username webauthn"`); call it once on
-   * page load and abort it with `signal` when the user signs in another way. Closing the prompt rejects with code
-   * `PASSKEY_CANCELLED` (not stored in `error`); an email without passkeys rejects with `NO_PASSKEYS`.
+   * Sign-in with a passkey: asks the browser, then signs in. Without `email` any passkey of the site can be picked;
+   * `conditional` offers passkeys in the email field's autofill (call it on page load). Cancelling rejects with
+   * `PASSKEY_CANCELLED`.
    */
   signInWithPasskey(input?: {
     readonly email?: string | undefined;
     readonly conditional?: boolean | undefined;
     readonly signal?: AbortSignal | undefined;
   }): Promise<OminityAuthState>;
+  /** Signs out here and at Ominity (the tokens are revoked). */
   signOut(): Promise<void>;
+  /** During `mfa_required`: sends a code by `email` or `sms`. */
   sendMfaCode(method: string): Promise<void>;
   verifyMfa(method: string, code: string): Promise<OminityAuthState>;
   verifyRecoveryCode(code: string): Promise<OminityAuthState>;
-  /** Sends a reset link; `redirectUrl` is the page that completes it with `resetPassword`. */
+  /** Emails a reset link to `redirectUrl` (with `?token=&email=`). Answers the same whether or not the email is known. */
   requestPasswordReset(input: { readonly email: string; readonly redirectUrl: string }): Promise<void>;
   resetPassword(input: { readonly email: string; readonly token: string; readonly password: string }): Promise<void>;
+  /** The social sign-in providers of the channel. */
   listSocialProviders(): Promise<ReadonlyArray<OminitySocialProvider>>;
-  /** The URL that starts a social sign-in; navigate the browser to it. */
-  socialSignInUrl(providerId: number): string;
+  /** Where to send the browser for a social sign-in; it comes back on `returnTo`. */
+  socialSignInUrl(providerId: string, returnTo?: string): string;
+  /** Where to send the browser for the channel's hosted sign-in page (PKCE); it comes back on `returnTo`. */
+  hostedSignInUrl(returnTo?: string, options?: { readonly screen?: "sign-in" | "sign-up" | undefined }): string;
   refresh(): Promise<OminityAuthState>;
-  /** Replaces the signed-in user after a profile change (used by `useUser`). */
-  setUser(user: User): void;
+  /** Replaces the signed-in user after an update. */
+  setUser(user: OminityAuthUser): void;
 }
 
 export interface OminityAuthOptions {
@@ -96,23 +98,21 @@ export interface OminityAuthOptions {
   readonly basePath?: string | undefined;
 }
 
-const AuthContext = createContext<OminityAuthContextValue | null>(null);
-
-interface PasskeyChallengeResponse {
-  readonly hasPasskeys?: boolean;
-  readonly challengeId?: string;
-  readonly expiresAt?: string;
-  readonly publicKey?: OminityPasskeyOptionsJSON;
-}
-
-interface PasskeyChallenge {
+interface KeptChallenge {
   readonly email: string | undefined;
   readonly challengeId: string;
   readonly expiresAt: string;
   readonly publicKey: OminityPasskeyOptionsJSON;
 }
 
+const AuthContext = createContext<OminityAuthContextValue | null>(null);
+
+function pageOrigin(): string {
+  return typeof window === "undefined" ? "" : window.location.origin;
+}
+
 export function OminityAuthStateProvider({ children, options = {} }: { readonly children: ReactNode; readonly options?: OminityAuthOptions | undefined }) {
+  const { public: publicClient } = useOminityClients();
   const base = (options.basePath ?? "/api/auth").replace(/\/+$/, "");
   const [state, setState] = useState<OminityAuthState | null>(null);
   const [pending, setPending] = useState(0);
@@ -142,21 +142,24 @@ export function OminityAuthStateProvider({ children, options = {} }: { readonly 
   }, []);
 
   // The challenge from the last `checkPasskeys`, for the sign-in that usually follows it.
-  const passkeyChallenge = useRef<PasskeyChallenge | null>(null);
+  const keptChallenge = useRef<KeptChallenge | null>(null);
 
-  const startPasskeySignIn = useCallback(async (email: string | undefined): Promise<PasskeyChallenge> => {
-    const kept = passkeyChallenge.current;
-    passkeyChallenge.current = null;
-    if (kept && kept.email === email && Date.parse(kept.expiresAt) - Date.now() > 10_000) {
-      return kept;
-    }
+  const startPasskeySignIn = useCallback(async (email: string | undefined): Promise<KeptChallenge> => {
+    const kept = keptChallenge.current;
+    keptChallenge.current = null;
+    if (kept && kept.email === email && Date.parse(kept.expiresAt) - Date.now() > 10_000) return kept;
 
-    const started = await requestRoute<PasskeyChallengeResponse>(`${base}/passkey/challenge`, jsonBody(email ? { email } : {}));
+    const started = await publicClient.auth.passkeyChallenge({ origin: pageOrigin(), ...(email ? { email } : {}) }, { retries: false });
     if (!started.challengeId || !started.publicKey) {
       throw new OminityActionError("There is no passkey for this email on this site.", 404, "NO_PASSKEYS");
     }
-    return { email, challengeId: started.challengeId, publicKey: started.publicKey, expiresAt: started.expiresAt ?? "" };
-  }, [base]);
+    return {
+      email,
+      challengeId: started.challengeId,
+      publicKey: started.publicKey as OminityPasskeyOptionsJSON,
+      expiresAt: started.expiresAt ?? "",
+    };
+  }, [publicClient]);
 
   const apply = useCallback((next: OminityAuthState) => {
     if (mounted.current) setState(next);
@@ -185,19 +188,26 @@ export function OminityAuthStateProvider({ children, options = {} }: { readonly 
     error,
     signIn: (input) => run(() => requestRoute<OminityAuthState>(`${base}/login`, jsonBody(input))).then(apply),
     register: (input) => run(() => requestRoute<OminityAuthState>(`${base}/register`, jsonBody(input))).then(apply),
-    sendEmailCode: (email) => run(() => requestRoute<{ expiresAt: string; resendAvailableAt: string }>(`${base}/email-code/send`, jsonBody({ email }))).then((sent) => {
-      // A pending verification follows the newest code.
-      setState((current) => current?.status === "verification_required" && current.email === email.trim().toLowerCase()
-        ? { ...current, expiresAt: sent.expiresAt, resendAvailableAt: sent.resendAvailableAt }
-        : current);
-      return sent;
+    resendVerification: (input) => run(async () => {
+      await publicClient.auth.resendEmailVerification(
+        { email: input.email, ...(input.redirectUrl ? { redirectUrl: input.redirectUrl } : {}) },
+        { retries: false },
+      );
+    }),
+    confirmEmailVerification: (input) => run(() => requestRoute<OminityAuthState>(`${base}/email-verification/confirm`, jsonBody(input))).then(apply),
+    sendEmailCode: (email, options = {}) => run(async () => {
+      const sent: EmailCodeSent = await publicClient.auth.sendEmailCode(
+        { email: email.trim(), ...(options.redirectUrl ? { redirectUrl: options.redirectUrl } : {}) },
+        { retries: false },
+      );
+      return { expiresAt: sent.expiresAt, resendAvailableAt: sent.resendAvailableAt };
     }),
     verifyEmailCode: (input) => run(() => requestRoute<OminityAuthState>(`${base}/email-code/verify`, jsonBody(input))).then(apply),
     checkPasskeys: (email) => run(async () => {
       const normalized = email.trim().toLowerCase();
-      const started = await requestRoute<PasskeyChallengeResponse>(`${base}/passkey/challenge`, jsonBody({ email: normalized }));
-      passkeyChallenge.current = started.hasPasskeys && started.challengeId && started.publicKey
-        ? { email: normalized, challengeId: started.challengeId, publicKey: started.publicKey, expiresAt: started.expiresAt ?? "" }
+      const started = await publicClient.auth.passkeyChallenge({ origin: pageOrigin(), email: normalized }, { retries: false });
+      keptChallenge.current = started.hasPasskeys && started.challengeId && started.publicKey
+        ? { email: normalized, challengeId: started.challengeId, publicKey: started.publicKey as OminityPasskeyOptionsJSON, expiresAt: started.expiresAt ?? "" }
         : null;
       return { hasPasskeys: started.hasPasskeys === true };
     }),
@@ -215,26 +225,34 @@ export function OminityAuthStateProvider({ children, options = {} }: { readonly 
     sendMfaCode: (method) => run(async () => {
       await requestRoute(`${base}/mfa/send`, jsonBody({ method }));
     }),
-    verifyMfa: (method, code) => run(() => requestRoute<OminityAuthState>(`${base}/mfa/validate`, jsonBody({ method, code }))).then(apply),
-    verifyRecoveryCode: (code) => run(() => requestRoute<OminityAuthState>(`${base}/mfa/recovery/validate`, jsonBody({ code }))).then(apply),
+    verifyMfa: (method, code) => run(() => requestRoute<OminityAuthState>(`${base}/mfa/verify`, jsonBody({ method, code }))).then(apply),
+    verifyRecoveryCode: (code) => run(() => requestRoute<OminityAuthState>(`${base}/mfa/recovery`, jsonBody({ code }))).then(apply),
     requestPasswordReset: (input) => run(async () => {
-      await requestRoute(`${base}/password/forgot`, jsonBody(input));
+      await publicClient.auth.requestPasswordReset({ email: input.email, redirectUrl: input.redirectUrl }, { retries: false });
     }),
     resetPassword: (input) => run(async () => {
-      await requestRoute(`${base}/password/reset`, jsonBody(input));
+      await publicClient.auth.confirmPasswordReset(input, { retries: false });
     }),
-    listSocialProviders: () => run(async () => (await requestRoute<{ items?: OminitySocialProvider[] }>(`${base}/social`)).items ?? []),
-    socialSignInUrl: (providerId) => `${base}/social/${encodeURIComponent(String(providerId))}/start`,
+    listSocialProviders: () => run(async () => (await publicClient.auth.socialProviders.list()).items.map((provider) => ({
+      id: provider.id,
+      name: provider.name,
+      ...(provider.icon !== undefined ? { icon: provider.icon } : {}),
+    }))),
+    socialSignInUrl: (providerId, returnTo) => pathWithReturnTo(`${base}/social/${encodeURIComponent(providerId)}/start`, returnTo),
+    hostedSignInUrl: (returnTo, hosted = {}) => {
+      const path = pathWithReturnTo(`${base}/sign-in`, returnTo);
+      return hosted.screen ? `${path}${path.includes("?") ? "&" : "?"}screen=${encodeURIComponent(hosted.screen)}` : path;
+    },
     refresh,
     setUser: (user) => setState((current) => current?.status === "authenticated" ? { ...current, user } : current),
-  }), [apply, base, error, pending, refresh, run, startPasskeySignIn, state]);
+  }), [apply, base, error, pending, publicClient, refresh, run, startPasskeySignIn, state]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 /**
- * The browser session: sign-in, registration, MFA challenge, password reset and social sign-in. `user` is the SDK
- * `User`; the tokens never leave the server.
+ * The browser session: sign-in (password with MFA, email code, passkey, social, hosted page), sign-up, email
+ * verification and password reset. `user` is the Channel API `Account`; the tokens never leave the server.
  */
 export function useAuth(): OminityAuthContextValue {
   const value = useContext(AuthContext);

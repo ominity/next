@@ -1,10 +1,9 @@
 "use client";
 
-import type { UserPasskey } from "@ominity/api-typescript/models/identity/user-passkey";
+import type { Passkey } from "@ominity/api-typescript/channel";
 import { useCallback, useState } from "react";
 
 import type { OminityActionError } from "../actions/client.js";
-import { OMINITY_NO_RETRIES } from "../sdk/no-retries.js";
 import { toOminitySdkError } from "../sdk/errors.js";
 import { useOminitySdk, useOminitySdkQuery } from "../sdk/react.js";
 import { useAuth } from "./auth.js";
@@ -31,16 +30,16 @@ export function usePasskeys() {
   const [pending, setPending] = useState(0);
   const [error, setError] = useState<OminityActionError | null>(null);
   const list = useOminitySdkQuery(
-    (client, { signal }) => client.users.passkeys.list({ userId: userId as number }, { signal }),
-    { key: [userId], enabled: auth.status === "authenticated" && userId !== null },
+    (client, { signal }) => client.account.passkeys.list({ signal }),
+    { key: [userId], enabled: auth.status === "authenticated" },
   );
 
-  const run = useCallback(async <T,>(action: (id: number) => Promise<T>): Promise<T> => {
-    if (userId === null) throw toOminitySdkError({ message: "You must be signed in.", status: 401, code: "UNAUTHENTICATED" });
+  const run = useCallback(async <T,>(action: () => Promise<T>): Promise<T> => {
+    if (userId === null) throw toOminitySdkError({ message: "You must be signed in.", status: 401, code: "unauthenticated" });
     setPending((count) => count + 1);
     setError(null);
     try {
-      const result = await action(userId);
+      const result = await action();
       await list.refresh();
       return result;
     } catch (caught) {
@@ -53,26 +52,25 @@ export function usePasskeys() {
   }, [list, userId]);
 
   return {
-    passkeys: (list.data?.items ?? []) as ReadonlyArray<UserPasskey>,
+    passkeys: (list.data?.items ?? []) as ReadonlyArray<Passkey>,
     loading: list.loading,
     pending: pending > 0,
     error,
     /** Creates a passkey on this device (or a phone, via the browser's prompt) and adds it. */
-    addPasskey: (name?: string): Promise<UserPasskey> => run(async (id) => {
-      const challenge = await sdk.users.passkeys.createChallenge({ userId: id, origin: window.location.origin });
+    addPasskey: (name?: string): Promise<Passkey> => run(async () => {
+      const challenge = await sdk.account.passkeys.challenge({ origin: window.location.origin }, { retries: false });
       const credential = await createPasskeyCredential(challenge.publicKey as OminityPasskeyOptionsJSON);
-      return sdk.users.passkeys.create({
-        userId: id,
+      return sdk.account.passkeys.create({
         challengeId: challenge.challengeId,
         credential,
         ...(name && name.trim() !== "" ? { name: name.trim() } : {}),
-      }, OMINITY_NO_RETRIES); // The challenge is used up by the first attempt.
+      }, { retries: false }); // The challenge is used up by the first attempt.
     }),
-    renamePasskey: (passkeyId: number, name: string): Promise<UserPasskey> => run((id) =>
-      sdk.users.passkeys.update({ userId: id, id: passkeyId, name })),
+    renamePasskey: (passkeyId: number, name: string): Promise<Passkey> => run(() =>
+      sdk.account.passkeys.rename(passkeyId, name)),
     /** Removes a passkey; the user can still sign in with an emailed code. */
-    removePasskey: (passkeyId: number): Promise<void> => run(async (id) => {
-      await sdk.users.passkeys.delete({ userId: id, id: passkeyId });
+    removePasskey: (passkeyId: number): Promise<void> => run(async () => {
+      await sdk.account.passkeys.delete(passkeyId);
     }),
     refresh: list.refresh,
   };

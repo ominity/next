@@ -1,7 +1,7 @@
 import { OminityActionError } from "../actions/client.js";
 
 /**
- * Calls one of the package's own server routes (`/api/auth/*`, `/api/commerce/*`). Failures become an
+ * Calls one of the package's own server routes (`/api/auth/*`). Failures become an
  * `OminityActionError` with the route's `code` and field messages.
  */
 export async function requestRoute<T>(url: string, init: RequestInit = {}): Promise<T> {
