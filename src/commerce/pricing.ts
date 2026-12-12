@@ -114,13 +114,32 @@ export interface ResolveCommerceProductPriceInput {
   readonly allowedCurrencies?: ReadonlyArray<string>;
 }
 
+/**
+ * The price of an offer for the current visitor from the Channel API's `terms` (already in the request's currency,
+ * gross or net as the channel shows prices): `terms.total`. `terms.total.state` says whether it is `exact`, a `from`
+ * price or `estimated`. Null when the offer has no amount (`quote_required`, `unavailable`, ...).
+ */
+export function offerTermsPrice(offer: ProductOffer): Money | null {
+  const terms = asRecord(offer.terms);
+  const total = asRecord(terms?.total);
+  const amount = typeof total?.amount === "string" || typeof total?.amount === "number" ? String(total.amount) : undefined;
+  const currency = typeof total?.currency === "string" ? total.currency : typeof terms?.currency === "string" ? terms.currency : undefined;
+  if (!amount || !currency) return null;
+  return { value: amount, currency: currency.toUpperCase() };
+}
+
 /** Selects an amount already returned by the backend; it never calculates one. */
 export function resolveCommerceProductPrice(
   input: ResolveCommerceProductPriceInput,
 ): Money | null {
-  const offer = input.offers.find((entry) => entry.quantity === 1) ?? input.offers[0];
+  const offer = input.offers.find((entry) => entry.isDefault) ?? input.offers.find((entry) => entry.quantity === 1) ?? input.offers[0];
   if (!offer) {
     return null;
+  }
+
+  const fromTerms = offerTermsPrice(offer);
+  if (fromTerms) {
+    return fromTerms;
   }
 
   const raw = offer as unknown as { readonly prices?: unknown; readonly price?: unknown };

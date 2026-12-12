@@ -49,3 +49,17 @@ test("resolvePriceFromPriceMap handles nested amount objects", () => {
     value: "15.25",
   });
 });
+
+test("the Channel API's offer terms give the visitor's price, before any legacy price map", async () => {
+  const { offerTermsPrice, resolveCommerceProductPrice } = await import("../dist/commerce/index.js");
+  const offer = (id, terms, extra = {}) => ({ resource: "product_offer", id, productId: 6, quantity: 1, isDefault: false, terms, ...extra });
+  const priced = offer(1, { currency: "EUR", display: "gross", total: { state: "from", amount: "12.10", currency: "EUR" } });
+  assert.deepEqual(offerTermsPrice(priced), { value: "12.10", currency: "EUR" });
+  assert.equal(offerTermsPrice(offer(2, { total: { state: "quote_required" } })), null);
+  assert.equal(offerTermsPrice(offer(3, null)), null);
+  assert.deepEqual(
+    resolveCommerceProductPrice({ offers: [offer(4, null, { prices: { EUR: { amount: 9 } } }), { ...priced, isDefault: true }] }),
+    { value: "12.10", currency: "EUR" },
+    "the default offer wins",
+  );
+});
