@@ -14,7 +14,7 @@ There are three kinds of client:
 ```
 browser ─ public client ───────────────────────────────▶ {OMINITY_URL}/api/channel/v1/…   (pk_…)
 browser ─ user client ─▶ /api/ominity/… (your app) ─────▶ {OMINITY_URL}/api/channel/v1/…   (pk_… + Bearer token)
-server  ─ server client ───────────────────────────────▶ {OMINITY_URL}/api/channel/v1/…   (sk_… or pk_…)
+server  ─ server client ───────────────────────────────▶ {OMINITY_URL}/api/channel/v1/…   (secret key or pk_…)
 ```
 
 ## In client components

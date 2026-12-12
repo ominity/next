@@ -26,7 +26,7 @@ Models are the Channel API's: import types from `@ominity/api-typescript/channel
 | 2.x | 3.0 |
 |---|---|
 | `OMINITY_API_URL` (`https://tenant/api`) | `OMINITY_URL` (`https://tenant`, without `/api`), plus `NEXT_PUBLIC_OMINITY_URL` |
-| `OMINITY_API_KEY` | `OMINITY_PUBLISHABLE_KEY` (`pk_…`), plus `NEXT_PUBLIC_OMINITY_PUBLISHABLE_KEY`; `OMINITY_SECRET_KEY` (`sk_…`, optional, server only) |
+| `OMINITY_API_KEY` | `OMINITY_PUBLISHABLE_KEY` (`pk_…`), plus `NEXT_PUBLIC_OMINITY_PUBLISHABLE_KEY`; `OMINITY_SECRET_KEY` (the secret key, no prefix; optional, server only) |
 | `OMINITY_CHANNEL_ID` | gone: the key identifies the channel |
 | `OMINITY_AUTH_CLIENT_ID` | `OMINITY_STOREFRONT_CLIENT_ID` |
 | `OMINITY_AUTH_CLIENT_SECRET` | gone: the storefront client is public |

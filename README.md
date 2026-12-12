@@ -48,7 +48,7 @@ Upgrading from 2.x? See [`docs/migration-3.0.md`](docs/migration-3.0.md).
 |---|---|---|
 | `OMINITY_URL` / `NEXT_PUBLIC_OMINITY_URL` | server / browser | The Ominity installation, e.g. `https://shop.example.test` |
 | `OMINITY_PUBLISHABLE_KEY` / `NEXT_PUBLIC_OMINITY_PUBLISHABLE_KEY` | server / browser | The channel's publishable key (`pk_…`) |
-| `OMINITY_SECRET_KEY` | server only, optional | The channel's secret key (`sk_…`) for server-side reads that need it; never sent to the browser or through the proxy |
+| `OMINITY_SECRET_KEY` | server only, optional | The channel's secret key (32 characters, no prefix) for server-side reads that need it; never sent to the browser or through the proxy |
 | `OMINITY_STOREFRONT_CLIENT_ID` | server | The channel's storefront OAuth client (public, no secret) |
 | `OMINITY_SESSION_SECRET` | server | At least 32 characters; encrypts the session cookie. Required in production |
 
