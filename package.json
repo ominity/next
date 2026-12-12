@@ -1,6 +1,6 @@
 {
   "name": "@ominity/next",
-  "version": "2.6.0",
+  "version": "3.0.0",
   "description": "Headless Next.js integration layer for Ominity applications and storefronts.",
   "homepage": "https://github.com/ominity/next#readme",
   "bugs": {
@@ -46,10 +46,6 @@
       "types": "./dist/next/tracking-provider.d.ts",
       "default": "./dist/next/tracking-provider.js"
     },
-    "./tracking/proxy": {
-      "types": "./dist/next/tracking-proxy.d.ts",
-      "default": "./dist/next/tracking-proxy.js"
-    },
     "./forms": {
       "types": "./dist/forms/index.d.ts",
       "default": "./dist/forms/index.js"
@@ -70,10 +66,6 @@
       "types": "./dist/commerce/index.d.ts",
       "default": "./dist/commerce/index.js"
     },
-    "./commerce/server": {
-      "types": "./dist/commerce/server/index.d.ts",
-      "default": "./dist/commerce/server/index.js"
-    },
     "./auth": {
       "types": "./dist/auth/index.d.ts",
       "default": "./dist/auth/index.js"
@@ -82,10 +74,6 @@
       "types": "./dist/auth/server/index.d.ts",
       "default": "./dist/auth/server/index.js"
     },
-    "./auth/proxy": {
-      "types": "./dist/next/auth-proxy.d.ts",
-      "default": "./dist/next/auth-proxy.js"
-    },
     "./customer-accounts": {
       "types": "./dist/customer-accounts/index.d.ts",
       "default": "./dist/customer-accounts/index.js"
@@ -93,10 +81,6 @@
     "./customer-accounts/react": {
       "types": "./dist/customer-accounts/react.d.ts",
       "default": "./dist/customer-accounts/react.js"
-    },
-    "./customer-accounts/server": {
-      "types": "./dist/customer-accounts/server/index.d.ts",
-      "default": "./dist/customer-accounts/server/index.js"
     },
     "./sdk": {
       "types": "./dist/sdk/index.d.ts",
@@ -164,7 +148,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
-    "@ominity/api-typescript": "^1.13.0",
+    "@ominity/api-typescript": "^2.0.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "eslint": "^9.0.0",
@@ -175,18 +159,32 @@
     "react-dom": "^19.2.5",
     "react-hook-form": "^7.56.4",
     "typescript": "^5.8.0",
-    "typescript-eslint": "^8.0.0"
+    "typescript-eslint": "^8.0.0",
+    "@ominity/api-module-forms": "^2.0.0"
   },
   "peerDependencies": {
-    "@ominity/api-typescript": "^1.13.0",
+    "@ominity/api-typescript": "^2.0.0",
     "next": "^15.0.0 || ^16.0.0",
     "react": "^18.0.0 || ^19.0.0",
     "react-dom": "^18.0.0 || ^19.0.0",
-    "react-hook-form": "^7.0.0"
+    "react-hook-form": "^7.0.0",
+    "@ominity/api-module-forms": "^2.0.0"
   },
   "peerDependenciesMeta": {
     "react-hook-form": {
       "optional": true
+    },
+    "@ominity/api-module-forms": {
+      "optional": true
     }
+  },
+  "pnpm": {
+    "overrides": {
+      "@ominity/api-typescript": "file:../ominity-api-typescript",
+      "@ominity/api-module-forms": "file:../api-typescript-module-forms"
+    }
+  },
+  "engines": {
+    "node": ">=20"
   }
 }
