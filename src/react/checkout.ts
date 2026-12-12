@@ -1,5 +1,6 @@
 "use client";
 
+import { OminityApiError } from "@ominity/api-typescript/channel";
 import type { CheckoutInput, Order, Payment, PaymentIssuer, PaymentMethod, ShippingMethod } from "@ominity/api-typescript/channel";
 import { useCallback, useRef, useState } from "react";
 
@@ -103,11 +104,19 @@ export function useCheckout(options: { readonly loadMethods?: boolean } = {}): U
     placeOrder: (input = {}) => run(async () => {
       if (!cartId) throw toOminitySdkError({ message: "Your cart is empty.", status: 409, code: "no_cart" });
       if (checkoutKey.current?.cartId !== cartId) checkoutKey.current = { cartId, key: newKey() };
-      const placed = await cart.cartClient().commerce.carts.checkout(cartId, input, {
-        idempotencyKey: checkoutKey.current.key,
-        // The same key may be retried safely.
-        retries: { maxRetries: 2 },
-      });
+      let placed: Order;
+      try {
+        placed = await cart.cartClient().commerce.carts.checkout(cartId, input, {
+          idempotencyKey: checkoutKey.current.key,
+          // The same key may be retried safely.
+          retries: { maxRetries: 2 },
+        });
+      } catch (caught) {
+        // Ominity answered and refused (an empty cart, a missing field): the next attempt is a new checkout. After a
+        // failed connection or a server error the key is kept, so a checkout that did reach Ominity is not repeated.
+        if (caught instanceof OminityApiError && caught.status < 500) checkoutKey.current = null;
+        throw caught;
+      }
       checkoutKey.current = null;
       setOrder(placed);
       cart.completed(placed);

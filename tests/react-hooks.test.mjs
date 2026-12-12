@@ -187,3 +187,33 @@ test("a failed cart change rejects, keeps the error and reloads the cart", async
   assert.deepEqual(result.current.cart.items, [], "the item is not left on screen to be removed a second time");
   await unmount();
 });
+
+test("a refused checkout gets a new idempotency key on the next attempt", async () => {
+  const calls = routes();
+  const original = globalThis.fetch;
+  let refuse = true;
+  globalThis.fetch = async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.endsWith("/commerce/carts/cart_1/checkout") && refuse) {
+      refuse = false;
+      calls.push({ url: "commerce/carts/cart_1/checkout", headers: new Headers((input instanceof Request ? input.headers : init?.headers) ?? {}) });
+      return new Response(JSON.stringify({ status: 422, code: "validation_failed", title: "Unprocessable", detail: "Email is required." }), { status: 422, headers: { "Content-Type": "application/problem+json" } });
+    }
+    return original(input, init);
+  };
+  const { result, unmount } = await render();
+  await act(async () => {
+    await result.current.cart.add(product, 1);
+  });
+  await act(async () => {
+    await assert.rejects(result.current.checkout.placeOrder({}), { status: 422 });
+  });
+  await act(async () => {
+    await result.current.checkout.placeOrder({ email: "jamie@example.com" });
+  });
+  const keys = calls.filter((call) => call.url === "commerce/carts/cart_1/checkout").map((call) => call.headers.get("idempotency-key"));
+  assert.equal(keys.length, 2);
+  assert.ok(keys[0] && keys[1]);
+  assert.notEqual(keys[0], keys[1]);
+  await unmount();
+});
