@@ -86,20 +86,28 @@ Existing 2.x sessions and carts are not migrated: users sign in again and start 
 
 ### `useAuth`
 
-- `mfaMethods` is a list of method names (`["authenticator", "sms"]`), not `UserMfaMethod` models.
+- `mfaMethods` is a list of `{ method, hint }` (`[{ method: "sms", hint: "•••• 56" }]`), not `UserMfaMethod`
+  models.
 - `user` is the Channel API's `Account`.
-- `socialSignInUrl(providerId: string, returnTo?)`: provider ids are strings.
+- `socialSignInUrl(provider: string, returnTo?)` takes the provider's key (`google`); `listSocialProviders()` answers
+  `{ id, provider, name, icon }`.
 - `sendEmailCode(email, { redirectUrl })` takes the link target.
-- `register(input)` may answer `verification_required`; new `resendVerification` and `confirmEmailVerification`.
+- `register(input)` may answer `verification_required`; new `resendVerification` and
+  `confirmEmailVerification({ code, email? })` (the emailed code signs in). `marketingConsent` is replaced by
+  `marketingTopics` and `consentText`.
+- `resetPassword({ token, uid, password })` (or `{ token, email, password }`); the reset link carries `?token=&uid=`.
 - New: `hostedSignInUrl(returnTo, { screen })`.
 - `signOut()` now revokes the tokens at Ominity.
 
 ### `useUser`
 
-- New: `changePassword({ currentPassword, password })`.
+- New: `changePassword({ currentPassword?, password })`.
 - `disableMfa(method)` and `regenerateRecoveryCodes()` take no proof (the MFA proof types `OminityMfaProof`,
   `OminityMfaMethodProof` are gone); `useUser().sendMfaCode` is gone.
-- `enableMfa(method, input)` answers the SDK's `MfaSetup`; `confirmMfa(method, code)`.
+- `enableMfa(method, { phone? })` answers the SDK's `MfaMethod` (the authenticator's `details`); `confirmMfa(method,
+  code)`.
+- `recoveryCodes()` and `regenerateRecoveryCodes()` answer a list of `RecoveryCode` (`{ id, code, usedAt }`).
+- `sendPhoneCode()` answers `{ expiresAt }`; `verifyPhone(code)` answers the reloaded account.
 
 ### `useLoginActivity`
 
@@ -122,18 +130,21 @@ Same members; ids are numbers and the models are the SDK's `Passkey`.
 ### `useCheckout`
 
 - `placeOrder({ email, notes })` sends the SDK's `CheckoutInput` (was `{ fields }`), with an idempotency key.
-- `pay(orderId, { paymentMethodId, issuerId?, redirectUrl })`; payment method ids are strings.
+- `pay(orderId, { paymentMethodId, issuerId?, redirectUrl })`; payment method and issuer ids are numbers.
 - New: `issuers(paymentMethodId)`, `getOrder(orderId)`, `listPayments(orderId)`.
 
 ### Customer accounts
 
 - Memberships are `CustomerMembership` (`{ customerId, customer, isOwner, role, permissions }`), built from
   `account/customers`, instead of the legacy `CustomerUser`.
-- Permission names follow the Channel API: users are `commerce.customer.users.view`/`.manage` (were
-  `commerce.users.*`), subscriptions `subscriptions.view`/`.manage`; new `CUSTOMER_PERMISSIONS.ordersManage`.
+- Permission names are the platform's: users stay `commerce.users.view`/`.manage`, subscriptions are
+  `commerce.subscriptions.view`/`.manage`; new `CUSTOMER_PERMISSIONS` entries for the `…notify` permissions and
+  `auditLogView`.
 - `useOminityCustomerAccounts()` no longer has `client` (the deprecated resource clients) or the team state; use
   `useCustomerTeam()` (`members`, `invitations`, `roles`, `invite`, `updateMemberRole`, `removeMember`,
-  `revokeInvitation`).
+  `revokeInvitation`). `invite({ email, roleId, acceptUrl, language? })` needs the storefront's invitation page
+  (`acceptUrl` with `{token}`).
+- Permission checks use the platform's names (`CUSTOMER_PERMISSIONS`).
 - `useOminityCustomerQuery` is gone; use `useOminityCustomerSdkQuery`.
 - New hooks: `usePayments`, `useMandates`.
 
@@ -205,12 +216,12 @@ Same members; ids are numbers and the models are the SDK's `Passkey`.
   gone; new `upload({ formId, field, file })`.
 - `FormRenderer` submits to the Channel API without a `submitUrl` (was `/api/forms/submit`); file fields upload at
   submit. `fileUploadUrl` is no longer used.
-- `FileFieldValue.key` holds the upload token.
+- `FileFieldValue.key` holds the storage key of the upload.
 
 ## 10. Tracking
 
 - `TrackingProvider` takes `config={{ url, publishableKey }}` (or uses `OminityProvider`'s) and posts
-  `{ name, visitorId, url, title, referrer, utm, occurredAt, userId, properties }` to `tracking/events`. Without
+  `{ event, timestamp, visitorId, url, title, referrer, utm, metadata }` to `tracking/events`. Without
   `config` or `endpoint` it is off (the `/api/omt` default is gone).
 - Events are no longer sent with `sendBeacon` (it cannot send the key header); `fetch` with `keepalive` is used.
 - `buildTrackingProxyDebugSnapshot` and `withTrackingDebugHeaders` are gone.

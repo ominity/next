@@ -20,15 +20,19 @@ This version is built against local checkouts of `@ominity/api-typescript` 2.0 a
   methods, forms and tracking.
 - Calls that need the signed-in user go through a token-attaching proxy, `/api/ominity/*` → `/api/channel/v1/*`,
   which replaces the SDK gateway and its allow-list.
-- Sign-in: password with MFA, email code, passkey, sign-up with email verification, password reset, and hosted and
-  social sign-in with PKCE. Tokens are kept in an encrypted HttpOnly cookie and refreshed on the server; sign-out
+- Sign-in: password with MFA (methods with a hint of where the code goes), email code, passkey, sign-up with an emailed
+  verification code, password reset (`token` and `uid` of the link), and hosted (by the channel's numeric id) and
+  social (by the provider's key) sign-in with PKCE. Tokens are kept in an encrypted HttpOnly cookie and refreshed on the server; sign-out
   revokes them.
 - The cart token is kept in the `ominity_cart` cookie and sent as `Ominity-Cart-Token`; checkout is idempotent;
   payments, issuers and shipping methods come from the Channel API.
 - Customer accounts, teams, orders, invoices, payments, mandates, subscriptions and addresses use the Channel API's
   account and customer routes with `Ominity-Customer`.
-- Forms submit to `forms/{form}/submissions` and upload files through `forms/{form}/uploads`.
-- Tracking posts `tracking/events` from the browser.
+- Forms submit to `forms/{form}/submissions` and upload files through `forms/{form}/uploads` (`mimeType`; the
+  field's answer keeps the upload's storage `key`).
+- Payment method and issuer ids are numbers; team invitations need an `acceptUrl`; `CUSTOMER_PERMISSIONS` use the
+  platform's permission names (`commerce.users.*`, `commerce.subscriptions.*`).
+- Tracking posts `tracking/events` from the browser (`event`, `timestamp`, `visitorId`, `metadata`).
 - Storefront previews use `prv_…` tokens, verified by `GET preview` and sent as `Ominity-Preview`.
 - All models are those of `@ominity/api-typescript/channel`.
 
