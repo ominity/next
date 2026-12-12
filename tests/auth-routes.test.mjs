@@ -65,7 +65,11 @@ test("a sign-in with MFA keeps the MFA token server-side until the second step",
   resetOminityServerClients();
   const api = fakeChannelApi({
     "POST auth/token": (call) => call.body.grant_type === "password"
-      ? problem(401, "mfa_required", "A second step is needed.", { mfa_token: "mfa_secret", methods: ["authenticator", "sms"] })
+      ? problem(401, "mfa_required", "A second step is needed.", {
+        error: "mfa_required",
+        mfa_token: "mfa_secret",
+        mfa_methods: [{ method: "authenticator", hint: null }, { method: "sms", hint: "•••• 56" }],
+      })
       : call.body.grant_type === "mfa" && call.body.code === "123456"
         ? hal(tokens("2"))
         : problem(400, "invalid_grant", "The code is not valid."),
@@ -76,7 +80,11 @@ test("a sign-in with MFA keeps the MFA token server-side until the second step",
 
   const login = await handlers().POST(post("login", { email: "jamie@example.test", password: "pw" }));
   const state = await login.json();
-  assert.deepEqual(state, { status: "mfa_required", methods: ["authenticator", "sms"], email: "jamie@example.test" });
+  assert.deepEqual(state, {
+    status: "mfa_required",
+    methods: [{ method: "authenticator", hint: null }, { method: "sms", hint: "•••• 56" }],
+    email: "jamie@example.test",
+  });
   assert.equal(JSON.stringify(state).includes("mfa_secret"), false);
   const flow = setCookies(login);
   assert.ok(flow.ominity_auth_flow);
@@ -87,7 +95,8 @@ test("a sign-in with MFA keeps the MFA token server-side until the second step",
 
   const send = await handlers().POST(post("mfa/send", { method: "sms" }, flow));
   assert.equal(send.status, 200);
-  assert.equal(api.calls.find((call) => call.path === "auth/mfa/send").body.mfa_token, "mfa_secret");
+  const sent = api.calls.find((call) => call.path === "auth/mfa/send").body;
+  assert.deepEqual([sent.mfa_token, sent.method, sent.client_id], ["mfa_secret", "sms", "storefront"]);
 
   const wrong = await handlers().POST(post("mfa/verify", { method: "authenticator", code: "000000" }, flow));
   assert.equal(wrong.status, 400);
@@ -189,7 +198,7 @@ test("hosted sign-in uses PKCE: the verifier stays in the flow cookie and the ca
   assert.equal(start.status, 303);
   const location = new URL(start.headers.get("location"));
   assert.equal(location.origin, OMINITY_URL);
-  assert.equal(location.pathname, "/sign-in/store/authorize");
+  assert.equal(location.pathname, "/sign-in/3/authorize", "the hosted page takes the channel's numeric id");
   assert.equal(location.searchParams.get("client_id"), "storefront");
   assert.equal(location.searchParams.get("redirect_uri"), `${SITE}/api/auth/callback`);
   assert.equal(location.searchParams.get("code_challenge_method"), "S256");
@@ -230,17 +239,55 @@ test("social sign-in asks Ominity for the provider URL with a PKCE challenge", a
   assert.ok(body.state && body.code_challenge);
 });
 
-test("sign-up without tokens waits for the email to be verified", async (t) => {
+test("a sign-up that needs verification waits for the emailed code, which confirms the address and signs in", async (t) => {
   resetOminityServerClients();
   const api = fakeChannelApi({
-    "POST auth/sign-up": () => hal({ status: "verification_required", expiresAt: "2030-01-01T00:00:00Z" }, 201),
+    "POST auth/sign-up": () => hal({ emailVerification: true }, 202),
+    "POST auth/token": (call) => call.body.grant_type === "email_code" && call.body.code === "482913"
+      ? hal(tokens("3"))
+      : problem(400, "invalid_grant", "The code is not valid."),
+    "GET account": () => hal(account),
   });
   t.after(api.restore);
-  const response = await handlers().POST(post("register", { email: "New@Example.test", password: "secret-pass", firstName: "New", role: "admin" }));
+  const response = await handlers().POST(post("register", {
+    email: "New@Example.test",
+    password: "secret-pass",
+    firstName: "New",
+    marketingTopics: ["news"],
+    consentText: "Send me news",
+    role: "admin",
+  }));
   assert.equal(response.status, 201);
   const body = await response.json();
   assert.equal(body.status, "verification_required");
   assert.equal(body.email, "new@example.test");
   assert.equal(api.calls[0].body.role, undefined, "only sign-up fields are passed on");
-  assert.equal(api.calls[0].body.firstName, "New");
+  assert.deepEqual([api.calls[0].body.firstName, api.calls[0].body.marketingTopics, api.calls[0].body.consentText], ["New", ["news"], "Send me news"]);
+  assert.equal(api.calls.length, 1, "no sign-in attempt while the address is unverified");
+
+  // The code alone is enough: the address comes from the flow cookie.
+  const confirmed = await handlers().POST(post("email-verification/confirm", { code: "482913" }, setCookies(response)));
+  assert.equal((await confirmed.json()).status, "authenticated");
+  const grant = api.calls.find((call) => call.path === "auth/token").body;
+  assert.deepEqual([grant.grant_type, grant.email, grant.code], ["email_code", "new@example.test", "482913"]);
+});
+
+test("a sign-up without verification signs in with the password; a refused password leads to the code step", async (t) => {
+  resetOminityServerClients();
+  let known = false;
+  const api = fakeChannelApi({
+    "POST auth/sign-up": () => hal({ emailVerification: false }, 202),
+    "POST auth/token": () => known ? problem(400, "invalid_grant", "The credentials are not valid.") : hal(tokens("4")),
+    "GET account": () => hal(account),
+  });
+  t.after(api.restore);
+  const created = await handlers().POST(post("register", { email: "new@example.test", password: "secret-pass" }));
+  assert.equal((await created.json()).status, "authenticated");
+  assert.ok(setCookies(created).ominity_session);
+
+  // An address that already had an account got a sign-in code instead; the answer doesn't tell it exists.
+  known = true;
+  const existing = await handlers().POST(post("register", { email: "new@example.test", password: "other-pass" }));
+  assert.equal(existing.status, 201);
+  assert.equal((await existing.json()).status, "verification_required");
 });

@@ -11,8 +11,8 @@
  * | `POST mfa/send`, `POST mfa/verify`, `POST mfa/recovery` | the second step of a password sign-in |
  * | `POST email-code/verify` | sign-in with an emailed code |
  * | `POST passkey/verify` | sign-in with a passkey (challenge from the browser) |
- * | `POST register` | sign-up (`auth/sign-up`); signs in when the API answers tokens |
- * | `POST email-verification/confirm` | confirms an email; signs in when the API answers tokens |
+ * | `POST register` | sign-up (`auth/sign-up`): signs in with the password when the channel needs no verification, else `verification_required` |
+ * | `POST email-verification/confirm` | the emailed code of a sign-up: confirms the address and signs in |
  * | `POST refresh`, `POST logout` | refresh now; sign out (revokes the tokens) |
  * | `GET social/{provider}/start` | social sign-in: PKCE, then off to the provider |
  * | `GET sign-in` | the hosted sign-in page of the channel: PKCE, then off to Ominity |
@@ -24,6 +24,8 @@ import {
   createState,
   OminityApiError,
   type ChannelClient,
+  type MfaChallenge,
+  type SignUpInput,
   type TokenResponse,
 } from "@ominity/api-typescript/channel";
 
@@ -63,7 +65,7 @@ export interface OminityAuthRouteConfig extends OminitySessionSettings {
   readonly mfaPath?: PathOption | undefined;
   /** OAuth scope to ask for, if the storefront client needs one. */
   readonly scope?: string | undefined;
-  /** The channel of the hosted sign-in page (identifier or id). Defaults to the key's channel (`GET channel`). */
+  /** The channel of the hosted sign-in page (its numeric id). Defaults to the key's channel (`GET channel`). */
   readonly hostedSignInChannel?: string | number | undefined;
 }
 
@@ -121,7 +123,7 @@ function withQuery(path: string, params: Record<string, string>): string {
   return `${base}${separator}${new URLSearchParams(params).toString()}${hash ? `#${hash}` : ""}`;
 }
 
-function isMfaRequired(error: unknown): error is OminityApiError & { mfa: { mfaToken: string; methods: string[] } } {
+function isMfaRequired(error: unknown): error is OminityApiError & { mfa: MfaChallenge } {
   return error instanceof OminityApiError && error.code === "mfa_required" && Boolean(error.mfa?.mfaToken);
 }
 
@@ -226,7 +228,7 @@ export function createOminityAuthRouteHandler(config: OminityAuthRouteConfig = {
       } else {
         hostedChannel ??= config.hostedSignInChannel !== undefined
           ? Promise.resolve(String(config.hostedSignInChannel))
-          : ominity.channel.get().then((channel) => channel.identifier || String(channel.id)).catch((error: unknown) => {
+          : ominity.channel.get().then((channel) => String(channel.id)).catch((error: unknown) => {
             hostedChannel = null;
             throw error;
           });
@@ -332,54 +334,59 @@ export function createOminityAuthRouteHandler(config: OminityAuthRouteConfig = {
       case "register": {
         const email = text(body.email, 320);
         if (!email) return routeError(422, "validation_failed", "Enter your email address.");
-        const input: Record<string, unknown> = { email };
-        for (const key of ["password", "firstName", "lastName", "language", "phone"] as const) {
-          const value = key === "password" ? (typeof body.password === "string" && body.password !== "" ? body.password : undefined) : text(body[key], 255);
+        const password = typeof body.password === "string" && body.password !== "" ? body.password : undefined;
+        const input: SignUpInput = { email, ...(password ? { password } : {}) };
+        for (const key of ["firstName", "lastName", "language", "phone"] as const) {
+          const value = text(body[key], 255);
           if (value !== undefined) input[key] = value;
         }
-        if (typeof body.marketingConsent === "boolean") input.marketingConsent = body.marketingConsent;
-        if (body.redirectUrl !== undefined) {
-          const redirectUrl = text(body.redirectUrl, 2048);
-          if (redirectUrl) input.redirectUrl = redirectUrl;
+        if (Array.isArray(body.marketingTopics)) {
+          input.marketingTopics = body.marketingTopics.filter((topic): topic is string | number => typeof topic === "string" || typeof topic === "number").slice(0, 50);
         }
-        try {
-          const answer = await client(request).auth.signUp(input as { email: string }, noRetry);
-          const tokens = tokensOf(answer);
-          if (tokens) {
-            const { state, cookies } = await signedIn(request, tokens);
-            return json(state, cookies, 201);
-          }
-          const record = answer as Record<string, unknown>;
-          const flow: OminityAuthFlow = {
-            kind: "verification",
-            email: email.toLowerCase(),
-            expiresAt: typeof record.expiresAt === "string" ? record.expiresAt : null,
-            resendAvailableAt: typeof record.resendAvailableAt === "string" ? record.resendAvailableAt : null,
-          };
+        const consentText = text(body.consentText, 5000);
+        if (consentText) input.consentText = consentText;
+        const redirectUrl = text(body.redirectUrl, 2048);
+        if (redirectUrl) input.redirectUrl = redirectUrl;
+        const verificationRequired = async (): Promise<Response> => {
+          const flow: OminityAuthFlow = { kind: "verification", email: email.toLowerCase(), expiresAt: null, resendAvailableAt: null };
           return json(
             { status: "verification_required", email: flow.email, expiresAt: flow.expiresAt, resendAvailableAt: flow.resendAvailableAt } satisfies OminityAuthState,
             [await authFlowCookieHeader(request, s, flow)],
             201,
           );
+        };
+        try {
+          // Always 202 { emailVerification }, also for an address that has an account (it gets a sign-in code).
+          const answer = await client(request).auth.signUp(input, noRetry);
+          if (answer.emailVerification || !password) return await verificationRequired();
         } catch (error) {
+          return toOminityErrorResponse(error);
+        }
+        // No verification: the new account signs in with its password. An address that already had an account was
+        // emailed a sign-in code instead, so a refused password leads to the code step (no hint that it exists).
+        try {
+          const tokens = tokensOf(await client(request).auth.signInWithPassword({ email, password, ...scope }, noRetry));
+          if (!tokens) return routeError(502, "invalid_response", "Ominity did not answer a token.");
+          const { state, cookies } = await signedIn(request, tokens);
+          return json(state, cookies, 201);
+        } catch (error) {
+          if (isMfaRequired(error)) {
+            const flow: OminityAuthFlow = { kind: "mfa", mfaToken: error.mfa.mfaToken, methods: error.mfa.methods, email: email.toLowerCase() };
+            return json({ status: "mfa_required", methods: error.mfa.methods, email: flow.email } satisfies OminityAuthState, [await authFlowCookieHeader(request, s, flow)]);
+          }
+          if (error instanceof OminityApiError && (error.code === "invalid_grant" || error.code === "email_not_verified")) {
+            return verificationRequired();
+          }
           return toOminityErrorResponse(error);
         }
       }
       case "email-verification/confirm": {
-        const token = text(body.token, 512);
-        const email = text(body.email, 320);
-        if (!token) return routeError(422, "validation_failed", "The verification link is incomplete.");
-        try {
-          const answer = await client(request).auth.confirmEmailVerification({ token, ...(email ? { email } : {}) }, noRetry);
-          const tokens = tokensOf(answer);
-          if (tokens) {
-            const { state, cookies } = await signedIn(request, tokens);
-            return json(state, cookies);
-          }
-          return json({ status: "anonymous", verified: true }, [clearAuthFlowCookieHeader(request, s)]);
-        } catch (error) {
-          return toOminityErrorResponse(error);
-        }
+        // The code of a sign-up's email confirms the address and signs in (`grant_type=email_code`).
+        const flow = await readAuthFlowCookie(request, s);
+        const email = text(body.email, 320) ?? (flow?.kind === "verification" ? flow.email : undefined);
+        const code = text(body.code, 32);
+        if (!email || !code) return routeError(422, "validation_failed", "Enter your email address and the code.");
+        return tokenOutcome(request, () => client(request).auth.signInWithEmailCode({ email, code, ...scope }, noRetry), email.toLowerCase());
       }
       case "refresh": {
         const { session, setCookies } = await activeSession(request, s);
@@ -474,5 +481,5 @@ export async function listOminitySocialProviders(
     ...(options.config ? { config: options.config } : {}),
     ...(options.language ? { language: options.language } : {}),
   }).auth.socialProviders.list();
-  return page.items.map((provider) => ({ id: provider.id, name: provider.name, ...(provider.icon !== undefined ? { icon: provider.icon } : {}) }));
+  return page.items.map((provider) => ({ id: provider.id, provider: provider.provider, name: provider.name, icon: provider.icon ?? null }));
 }

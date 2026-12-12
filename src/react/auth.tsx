@@ -14,13 +14,18 @@ import {
 
 import { OminityActionError } from "../actions/client.js";
 import { pathWithReturnTo } from "../auth/return-to.js";
-import type { OminityAuthState, OminityAuthUser, OminitySignUpInput, OminitySocialProvider } from "../auth/types.js";
+import type { OminityAuthState, OminityAuthUser, OminityMfaMethodOption, OminitySignUpInput, OminitySocialProvider } from "../auth/types.js";
 import { toOminitySdkError } from "../sdk/errors.js";
 import { useOminityClients } from "../sdk/react.js";
 import { jsonBody, requestRoute } from "./http.js";
 import { getPasskeyCredential, type OminityPasskeyOptionsJSON } from "./webauthn.js";
 
-export type { OminityAuthState, OminityAuthUser, OminitySignUpInput, OminitySocialProvider };
+export type { OminityAuthState, OminityAuthUser, OminityMfaMethodOption, OminitySignUpInput, OminitySocialProvider };
+
+/** `resetPassword()`: the reset link's `token` with its `uid` (or the `email`), and the new password. */
+export type OminityResetPasswordInput =
+  | { readonly token: string; readonly uid: string; readonly email?: undefined; readonly password: string }
+  | { readonly token: string; readonly email: string; readonly uid?: undefined; readonly password: string };
 
 export type OminityAuthStatus = "loading" | OminityAuthState["status"];
 
@@ -31,8 +36,11 @@ export interface OminityAuthContextValue {
   /** The signed-in user (`GET account`), null otherwise. */
   readonly user: OminityAuthUser | null;
   readonly expiresAt: string | null;
-  /** During `mfa_required`: the methods the user can finish with (`authenticator`, `sms`, `email`, …). */
-  readonly mfaMethods: ReadonlyArray<string>;
+  /**
+   * During `mfa_required`: the methods the user can finish with (`authenticator`, `sms`, `email`, `recovery_code`),
+   * each with a `hint` of where its code goes (`•••• 56`).
+   */
+  readonly mfaMethods: ReadonlyArray<OminityMfaMethodOption>;
   /** During `verification_required`: the address a verification email went to. */
   readonly verification: {
     readonly email: string;
@@ -44,14 +52,18 @@ export interface OminityAuthContextValue {
   /** Password sign-in; answers `mfa_required` when a second step is needed. */
   signIn(input: { readonly email: string; readonly password: string }): Promise<OminityAuthState>;
   /**
-   * Sign-up. Signs in straight away when the channel needs no verification, otherwise answers
-   * `verification_required` (the email holds a link to `confirmEmailVerification`).
+   * Sign-up. Signs in with the password straight away when the channel needs no verification; otherwise answers
+   * `verification_required`: the email holds a code for `confirmEmailVerification` (also when the address already
+   * had an account: it got a sign-in code, and the answer doesn't tell).
    */
   register(input: OminitySignUpInput & { readonly redirectUrl?: string | undefined }): Promise<OminityAuthState>;
-  /** Sends a verification email again. */
+  /** Sends the verification code again (only to an account that still waits for it; always succeeds). */
   resendVerification(input: { readonly email: string; readonly redirectUrl?: string | undefined }): Promise<void>;
-  /** Confirms the email from a verification link (`token`, `email` from its query). */
-  confirmEmailVerification(input: { readonly token: string; readonly email?: string | undefined }): Promise<OminityAuthState>;
+  /**
+   * The code of the verification email: confirms the address and signs in. `email` defaults to the address of the
+   * pending sign-up.
+   */
+  confirmEmailVerification(input: { readonly code: string; readonly email?: string | undefined }): Promise<OminityAuthState>;
   /**
    * Emails a sign-in code (and, with `redirectUrl`, a link to it carrying `#email=&code=` in the fragment; see
    * `readEmailCodeLink`). Called straight on the Channel API with the publishable key.
@@ -75,18 +87,25 @@ export interface OminityAuthContextValue {
   }): Promise<OminityAuthState>;
   /** Signs out here and at Ominity (the tokens are revoked). */
   signOut(): Promise<void>;
-  /** During `mfa_required`: sends a code by `email` or `sms`. */
+  /** During `mfa_required`: sends a code by `email` or `sms` (at most 5 per account in 15 minutes). */
   sendMfaCode(method: string): Promise<void>;
   verifyMfa(method: string, code: string): Promise<OminityAuthState>;
   verifyRecoveryCode(code: string): Promise<OminityAuthState>;
-  /** Emails a reset link to `redirectUrl` (with `?token=&email=`). Answers the same whether or not the email is known. */
+  /**
+   * Emails a reset link to `redirectUrl` (one of the channel's domains) with `?token=&uid=`. Answers the same whether
+   * or not the email is known; fails with 403 when the channel signs in without passwords.
+   */
   requestPasswordReset(input: { readonly email: string; readonly redirectUrl: string }): Promise<void>;
-  resetPassword(input: { readonly email: string; readonly token: string; readonly password: string }): Promise<void>;
+  /** Sets the new password with the link's `token` and `uid`; signs the account out everywhere. */
+  resetPassword(input: OminityResetPasswordInput): Promise<void>;
   /** The social sign-in providers of the channel. */
   listSocialProviders(): Promise<ReadonlyArray<OminitySocialProvider>>;
-  /** Where to send the browser for a social sign-in; it comes back on `returnTo`. */
-  socialSignInUrl(providerId: string, returnTo?: string): string;
-  /** Where to send the browser for the channel's hosted sign-in page (PKCE); it comes back on `returnTo`. */
+  /** Where to send the browser for a social sign-in (`provider` is the key: `google`); it comes back on `returnTo`. */
+  socialSignInUrl(provider: string, returnTo?: string): string;
+  /**
+   * Where to send the browser for the channel's hosted sign-in page (PKCE); it comes back on `returnTo`. `screen` is
+   * passed along, but the hosted page opens on sign-in today (sign-up is a link on it).
+   */
   hostedSignInUrl(returnTo?: string, options?: { readonly screen?: "sign-in" | "sign-up" | undefined }): string;
   refresh(): Promise<OminityAuthState>;
   /** Replaces the signed-in user after an update. */
@@ -231,14 +250,20 @@ export function OminityAuthStateProvider({ children, options = {} }: { readonly 
       await publicClient.auth.requestPasswordReset({ email: input.email, redirectUrl: input.redirectUrl }, { retries: false });
     }),
     resetPassword: (input) => run(async () => {
-      await publicClient.auth.confirmPasswordReset(input, { retries: false });
+      await publicClient.auth.confirmPasswordReset(
+        input.uid !== undefined
+          ? { token: input.token, uid: input.uid, password: input.password }
+          : { token: input.token, email: input.email, password: input.password },
+        { retries: false },
+      );
     }),
     listSocialProviders: () => run(async () => (await publicClient.auth.socialProviders.list()).items.map((provider) => ({
       id: provider.id,
+      provider: provider.provider,
       name: provider.name,
-      ...(provider.icon !== undefined ? { icon: provider.icon } : {}),
+      icon: provider.icon ?? null,
     }))),
-    socialSignInUrl: (providerId, returnTo) => pathWithReturnTo(`${base}/social/${encodeURIComponent(providerId)}/start`, returnTo),
+    socialSignInUrl: (provider, returnTo) => pathWithReturnTo(`${base}/social/${encodeURIComponent(provider)}/start`, returnTo),
     hostedSignInUrl: (returnTo, hosted = {}) => {
       const path = pathWithReturnTo(`${base}/sign-in`, returnTo);
       return hosted.screen ? `${path}${path.includes("?") ? "&" : "?"}screen=${encodeURIComponent(hosted.screen)}` : path;

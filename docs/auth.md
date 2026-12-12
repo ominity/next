@@ -84,7 +84,7 @@ export function SignInForm() {
   async function submit(email: string, password: string) {
     const state = await auth.signIn({ email, password });
     if (state.status === "mfa_required") {
-      // show the second step: auth.mfaMethods, then auth.verifyMfa(method, code)
+      // show the second step: auth.mfaMethods ({ method, hint }), then auth.verifyMfa(method, code)
     }
   }
   // auth.status, auth.user, auth.ready, auth.pending, auth.error
@@ -97,10 +97,10 @@ export function SignInForm() {
 | `sendMfaCode(method)`, `verifyMfa(method, code)`, `verifyRecoveryCode(code)` | MFA at sign-in |
 | `sendEmailCode(email, { redirectUrl })`, `verifyEmailCode({ email, code })` | passwordless sign-in by email code |
 | `checkPasskeys(email)`, `signInWithPasskey({ email?, conditional?, signal? })` | passkeys |
-| `register({ email, password?, firstName?, lastName?, ... })` | sign-up |
-| `resendVerification({ email })`, `confirmEmailVerification({ token, email })` | email verification |
-| `requestPasswordReset({ email, redirectUrl })`, `resetPassword({ email, token, password })` | password reset |
-| `listSocialProviders()`, `socialSignInUrl(providerId, returnTo)` | social sign-in |
+| `register({ email, password?, firstName?, lastName?, language?, phone?, marketingTopics?, consentText?, redirectUrl? })` | sign-up |
+| `resendVerification({ email })`, `confirmEmailVerification({ code, email? })` | email verification |
+| `requestPasswordReset({ email, redirectUrl })`, `resetPassword({ token, uid, password })` | password reset |
+| `listSocialProviders()`, `socialSignInUrl(provider, returnTo)` | social sign-in |
 | `hostedSignInUrl(returnTo, { screen })` | hosted sign-in on Ominity's page |
 | `signOut()`, `refresh()`, `setUser(account)` | session |
 
@@ -109,8 +109,9 @@ in `auth.error`.
 
 ## MFA at sign-in
 
-A password sign-in on an account with MFA answers `{ status: "mfa_required", methods }`; the MFA token Ominity gave
-stays in the flow cookie. Send a code for `email`/`sms` with `sendMfaCode(method)`, then `verifyMfa(method, code)`, or
+A password sign-in on an account with MFA answers `{ status: "mfa_required", methods }`, where each method is
+`{ method, hint }` (`hint` tells where an `sms` or `email` code goes, `•••• 56`); the MFA token Ominity gave stays in
+the flow cookie. Send a code for `email`/`sms` with `sendMfaCode(method)`, then `verifyMfa(method, code)`, or
 `verifyRecoveryCode(code)`. After ten minutes the flow cookie is gone and the user signs in again.
 
 ## Email codes
@@ -125,9 +126,11 @@ The email's link lands on `redirectUrl` with the email and code in the fragment;
 
 ## Sign-up and email verification
 
-`register(input)` signs the user in when Ominity answers tokens. When the channel requires a verified email it answers
-`verification_required`; the email's link carries a token, and `confirmEmailVerification({ token, email })` signs the
-user in when Ominity answers tokens, else returns `anonymous` (sign in next).
+Ominity's sign-up never answers tokens. When the channel needs no verification, `register(input)` signs in with the
+password straight away. Otherwise it answers `verification_required`: the email holds a code, and
+`confirmEmailVerification({ code })` confirms the address and signs the user in (the email defaults to the one of the
+sign-up). An address that already had an account gets a sign-in code instead of a new account, and the answer is the
+same, so nobody learns which addresses have an account.
 
 ## Passkeys
 
@@ -145,8 +148,8 @@ errors to `PASSKEY_CANCELLED`, `PASSKEY_NOT_AVAILABLE`, `PASSKEY_RATE_LIMITED`,
 
 ```ts
 await auth.requestPasswordReset({ email, redirectUrl: `${location.origin}/auth/reset` });
-// on /auth/reset?token=...&email=...
-await auth.resetPassword({ email, token, password });
+// on /auth/reset?token=...&uid=...
+await auth.resetPassword({ token, uid, password });
 ```
 
 ## Social and hosted sign-in
@@ -156,11 +159,14 @@ exchanges the code at `GET /api/auth/callback`.
 
 ```tsx
 const providers = await auth.listSocialProviders(); // or listOminitySocialProviders() on the server
-<a href={auth.socialSignInUrl(provider.id, "/account")}>{provider.name}</a>
+<a href={auth.socialSignInUrl(provider.provider, "/account")}>{provider.name}</a>
 
 // Ominity's own sign-in page (all methods the channel allows):
 <a href={auth.hostedSignInUrl("/account", { screen: "sign-up" })}>Sign in</a>
 ```
+
+The hosted page lives at `/sign-in/{channel}/authorize` and takes the channel's numeric id (`auth.hostedSignInChannel`
+in the config, else the key's channel). It opens on sign-in: `screen` is passed along, but Ominity ignores it today.
 
 The callback URL (`{site}/api/auth/callback`) must be an allowed redirect URI of the storefront client. A failure lands
 on `signInPath?authError=<code>` (`invalid_state`, `sign_in_expired`, `sign_in_cancelled`, `sign_in_failed` or the API's code); a sign-in that still needs
@@ -175,8 +181,8 @@ The signed-in account, through the proxy:
 | `update(input)` | `PATCH account` |
 | `changePassword({ currentPassword, password })` | |
 | `phoneVerified`, `sendPhoneCode()`, `verifyPhone(code)` | phone verification |
-| `mfaMethods`, `enableMfa(method, input)`, `confirmMfa(method, code)`, `disableMfa(method)`, `refreshMfa()` | MFA methods |
-| `recoveryCodes()`, `regenerateRecoveryCodes()` | recovery codes |
+| `mfaMethods`, `enableMfa(method, { phone? })`, `confirmMfa(method, code)`, `disableMfa(method)`, `refreshMfa()` | MFA methods (`MfaMethod`: `method`, `isEnabled`, `details` with the authenticator's `qrCode`, `uri`, `secret`) |
+| `recoveryCodes()`, `regenerateRecoveryCodes()` | recovery codes (masked, in full only when regenerated) |
 
 ## `usePasskeys`
 

@@ -5,6 +5,7 @@
 import { OminityApiError, type ChannelClient } from "@ominity/api-typescript/channel";
 
 import { OminityNextConfigurationError, readOminityConfig, type OminityConfig } from "../../config.js";
+import type { OminityMfaMethodOption } from "../types.js";
 import { isSecureRequest, readRequestCookie, serializeCookie } from "../../server/cookies.js";
 import { createOminityServerClient } from "../../sdk/server/clients.js";
 import {
@@ -51,7 +52,7 @@ export type OminityAuthFlow =
   | {
     readonly kind: "mfa";
     readonly mfaToken: string;
-    readonly methods: ReadonlyArray<string>;
+    readonly methods: ReadonlyArray<OminityMfaMethodOption>;
     readonly email?: string | undefined;
   }
   | {

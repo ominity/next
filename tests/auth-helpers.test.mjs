@@ -47,18 +47,18 @@ test("OminityActionError.retryAfter reads Ominity's wait in whole seconds", () =
   assert.equal(new OminityActionError("x", 429, "RATE_LIMITED", { retryAfter: -1 }).retryAfter, undefined);
 });
 
-test("listOminitySocialProviders returns the channel's providers with only their id, name and icon", async (t) => {
+test("listOminitySocialProviders returns the channel's providers with only their id, key, name and icon", async (t) => {
   resetOminityServerClients();
   const api = fakeChannelApi({
     "GET auth/social-providers": () => hal({
-      _embedded: { social_providers: [{ resource: "social_provider", id: "google", name: "Google", icon: null, clientSecret: "never" }] },
+      _embedded: { social_providers: [{ resource: "social_provider", id: 4, provider: "google", name: "Google", icon: null, clientSecret: "never" }] },
       count: 1,
       _links: {},
     }),
   });
   t.after(api.restore);
   const providers = await listOminitySocialProviders({ config: testConfig });
-  assert.deepEqual(providers, [{ id: "google", name: "Google", icon: null }]);
+  assert.deepEqual(providers, [{ id: 4, provider: "google", name: "Google", icon: null }]);
 });
 
 test("redirectIfOminitySignedIn sends signed-in visitors to a safe returnTo outside the auth pages", async (t) => {
