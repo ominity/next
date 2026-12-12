@@ -11,20 +11,29 @@ export * from "./cart.js";
 export * from "./checkout.js";
 export * from "./account.js";
 export {
+  publicConfigFromEnv,
+  useOminityClients,
+  useOminityPublicSdk,
   useOminitySdk,
   useOminitySdkMutation,
   useOminitySdkPaginatedQuery,
   useOminitySdkQuery,
-  useOminityCustomerSdkMutation,
-  useOminityCustomerSdkPaginatedQuery,
-  useOminityCustomerSdkQuery,
 } from "../sdk/react.js";
 export type {
+  OminityClients,
   OminitySdkPageContext,
   OminitySdkQueryContext,
   UseOminitySdkPaginatedQueryOptions,
   UseOminitySdkPaginatedQueryResult,
   UseOminitySdkQueryOptions,
 } from "../sdk/react.js";
-export { useOminityCustomerAccounts } from "../customer-accounts/react.js";
+export {
+  CustomerPermissionBoundary,
+  useCustomerPermission,
+  useCustomerTeam,
+  useOminityCustomerAccounts,
+  useOminityCustomerSdkMutation,
+  useOminityCustomerSdkPaginatedQuery,
+  useOminityCustomerSdkQuery,
+} from "../customer-accounts/react.js";
 export { CUSTOMER_PERMISSIONS } from "../customer-accounts/permissions.js";

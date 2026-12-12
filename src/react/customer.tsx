@@ -6,8 +6,8 @@ import { useOminityCustomerAccounts } from "../customer-accounts/react.js";
 import type { CustomerPermissionRequirement } from "../customer-accounts/types.js";
 
 /**
- * The customer accounts the signed-in user belongs to and the active one (SDK `CustomerUser` memberships with their
- * `customer`). Works the same for a consumer with one personal account and a business user with several.
+ * The customer accounts the signed-in user belongs to and the active one. Works the same for a consumer with one
+ * personal account and a business user with several.
  */
 export function useCustomer() {
   const accounts = useOminityCustomerAccounts();

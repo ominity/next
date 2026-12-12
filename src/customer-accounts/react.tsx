@@ -1,6 +1,6 @@
 "use client";
 
-import type { Paginated } from "@ominity/api-typescript/models";
+import type { ChannelClient, Page } from "@ominity/api-typescript/channel";
 import {
   createContext,
   useCallback,
@@ -12,117 +12,62 @@ import {
   type ReactNode,
 } from "react";
 
-import type { UserMfaMethod } from "@ominity/api-typescript/models/identity/user-mfa-method";
-
-import { useAuth, type OminityAuthContextValue } from "../react/auth.js";
-
-type OminityAuthSignInInput = Parameters<OminityAuthContextValue["signIn"]>[0];
-type OminityAuthRegisterInput = Parameters<OminityAuthContextValue["register"]>[0];
+import { OminityActionError } from "../actions/client.js";
+import type { UseOminityMutationOptions, UseOminityMutationResult, UseOminityQueryResult } from "../actions/react.js";
+import { readBrowserCookie, removeBrowserCookie, writeBrowserCookie } from "../react/browser-cookies.js";
+import { useAuth } from "../react/auth.js";
+import { toOminitySdkError } from "../sdk/errors.js";
 import {
-  useOminityQuery,
-  type UseOminityQueryOptions,
-  type UseOminityQueryResult,
-} from "../actions/react.js";
-import { useOminityDebugCapability } from "../debug/context.js";
-import type { OminityDebugCustomerInfo } from "../debug/types.js";
-import { createCustomerAccountsClient } from "./client.js";
+  useOminityClients,
+  useOminitySdkMutation,
+  useOminitySdkPaginatedQuery,
+  useOminitySdkQuery,
+  type OminitySdkPageContext,
+  type OminitySdkQueryContext,
+  type UseOminitySdkPaginatedQueryOptions,
+  type UseOminitySdkPaginatedQueryResult,
+  type UseOminitySdkQueryOptions,
+} from "../sdk/react.js";
 import { CustomerAccountsError } from "./errors.js";
 import {
+  customerMembership,
   hasAnyCustomerPermission,
-  hasEveryCustomerPermission,
   hasCustomerPermission,
+  hasEveryCustomerPermission,
+  selectCustomerMembership,
 } from "./permissions.js";
 import type {
   CreateCustomerAccountInput,
   CreateCustomerInvitationInput,
   CustomerAccountContext,
   CustomerAccountMutation,
-  CustomerAccountsClient,
-  CustomerAccountsClientOptions,
-  CustomerAccountTeamSnapshot,
-  CustomerInvitationListOptions,
-  CustomerMemberListOptions,
+  CustomerInvitation,
+  CustomerMembership,
   CustomerPermissionRequirement,
-  CustomerRoleListOptions,
+  CustomerRole,
   CustomerUser,
-  CustomerUserInvitation,
-  CustomerUserPermissionCatalog,
-  CustomerUserRole,
+  InvitationInfo,
   UpdateCustomerMemberRoleInput,
 } from "./types.js";
 
-const EMPTY_ACCOUNT_CONTEXT: CustomerAccountContext = {
-  memberships: [],
-  activeCustomerId: null,
-  activeMembership: null,
-};
-
-const EMPTY_TEAM_SNAPSHOT: CustomerAccountTeamSnapshot = {
-  members: null,
-  invitations: null,
-  roles: null,
-  permissionCatalog: null,
-};
-
-export type CustomerAccountTeamResource =
-  | "members"
-  | "invitations"
-  | "roles"
-  | "permissions";
-
-export type CustomerAccountTeamErrors = Readonly<Partial<
-  Record<CustomerAccountTeamResource, CustomerAccountsError>
->>;
-
-export type CustomerInvitationAuthenticationResult =
-  | {
-    readonly status: "accepted";
-    readonly invitation: CustomerUserInvitation;
-    readonly membership: CustomerUser;
-  }
-  | {
-    readonly status: "requires-mfa";
-    readonly invitation: CustomerUserInvitation;
-    readonly methods: ReadonlyArray<UserMfaMethod>;
-  }
-  | {
-    /**
-     * The account has to confirm its email first (a new password sign-up, or an account that never confirmed it):
-     * Ominity emailed a code. Show the code step (`useAuth().verifyEmailCode`), then accept the invitation.
-     */
-    readonly status: "requires-verification";
-    readonly invitation: CustomerUserInvitation;
-    readonly email: string;
-    readonly resendAvailableAt: string | null;
-  }
-  | {
-    readonly status: "requires-sign-in";
-    readonly invitation: CustomerUserInvitation;
-  };
+export const DEFAULT_OMINITY_CUSTOMER_COOKIE = "ominity_customer";
+const CUSTOMER_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
 
 export interface OminityCustomerAccountsProviderProps {
   readonly children: ReactNode;
-  readonly client?: CustomerAccountsClient;
-  readonly clientOptions?: CustomerAccountsClientOptions;
-  readonly autoLoadTeam?: boolean;
-  readonly teamPageSize?: number;
+  /** The cookie that remembers the active customer. Defaults to `ominity_customer`. */
+  readonly cookieName?: string | undefined;
 }
 
 export interface OminityCustomerAccountsContextValue {
-  readonly client: CustomerAccountsClient;
   readonly ready: boolean;
   readonly loading: boolean;
-  readonly teamLoading: boolean;
-  readonly error: CustomerAccountsError | null;
-  readonly teamErrors: CustomerAccountTeamErrors;
-  readonly memberships: ReadonlyArray<CustomerUser>;
+  readonly error: OminityActionError | null;
+  readonly memberships: ReadonlyArray<CustomerMembership>;
   readonly activeCustomerId: number | null;
-  readonly activeMembership: CustomerUser | null;
-  readonly members: Paginated<CustomerUser> | null;
-  readonly invitations: Paginated<CustomerUserInvitation> | null;
-  readonly roles: Paginated<CustomerUserRole> | null;
-  readonly permissionCatalog: CustomerUserPermissionCatalog | null;
-  readonly inspectedInvitation: CustomerUserInvitation | null;
+  readonly activeMembership: CustomerMembership | null;
+  /** The user client acting for the active customer (`Ominity-Customer`), null without one. */
+  readonly customerClient: ChannelClient | null;
   readonly pendingMutations: ReadonlySet<CustomerAccountMutation>;
   can(permission: string): boolean;
   canAll(required: CustomerPermissionRequirement): boolean;
@@ -133,817 +78,286 @@ export interface OminityCustomerAccountsContextValue {
   switchCustomer(customerId: number): Promise<CustomerAccountContext>;
   /** Creates a customer account owned by the user (when the channel allows self-service accounts) and switches to it. */
   createCustomer(input: CreateCustomerAccountInput): Promise<CustomerAccountContext>;
-  refreshTeam(): Promise<CustomerAccountTeamSnapshot>;
-  loadMembers(input?: CustomerMemberListOptions): Promise<Paginated<CustomerUser>>;
-  loadInvitations(
-    input?: CustomerInvitationListOptions,
-  ): Promise<Paginated<CustomerUserInvitation>>;
-  loadRoles(input?: CustomerRoleListOptions): Promise<Paginated<CustomerUserRole>>;
-  loadPermissions(): Promise<CustomerUserPermissionCatalog>;
-  createInvitation(input: CreateCustomerInvitationInput): Promise<CustomerUserInvitation>;
-  updateMemberRole(input: UpdateCustomerMemberRoleInput): Promise<CustomerUser>;
-  removeMember(userId: number): Promise<void>;
-  revokeInvitation(invitationId: number): Promise<void>;
-  inspectInvitation(token: string): Promise<CustomerUserInvitation>;
-  acceptInvitation(token: string): Promise<CustomerUser>;
-  signInAndAcceptInvitation(
-    token: string,
-    input: OminityAuthSignInInput,
-  ): Promise<CustomerInvitationAuthenticationResult>;
-  registerAndAcceptInvitation(
-    token: string,
-    input: OminityAuthRegisterInput,
-  ): Promise<CustomerInvitationAuthenticationResult>;
+  /** What an invitation is for (customer, inviter, role); works signed out. */
+  inspectInvitation(token: string): Promise<InvitationInfo>;
+  /** Joins the customer of an invitation and switches to it. */
+  acceptInvitation(token: string): Promise<CustomerAccountContext>;
 }
 
 const CustomerAccountsContext = createContext<OminityCustomerAccountsContextValue | null>(null);
 
-function normalizeError(error: unknown): CustomerAccountsError {
+function asCustomerAccountsError(error: unknown): OminityActionError {
   if (error instanceof CustomerAccountsError) {
-    return error;
+    return new OminityActionError(error.message, error.status, error.code, error.details);
   }
-
-  return new CustomerAccountsError(
-    error instanceof Error ? error.message : "Customer account operation failed.",
-    0,
-    "CUSTOMER_ACCOUNT_OPERATION_FAILED",
-  );
+  return toOminitySdkError(error);
 }
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}
-
-function normalizedEmail(value: string): string {
-  return value.trim().toLowerCase();
-}
-
-function normalizedTeamPageSize(value: number | undefined): number {
-  const size = value ?? 100;
-  if (!Number.isSafeInteger(size) || size < 1 || size > 250) {
-    throw new TypeError("teamPageSize must be an integer between 1 and 250.");
-  }
-  return size;
-}
-
-function requireMatchingInvitationEmail(
-  invitation: CustomerUserInvitation,
-  email: string,
-): void {
-  if (normalizedEmail(invitation.email) !== normalizedEmail(email)) {
-    throw new CustomerAccountsError(
-      "Sign in or register with the email address that received this invitation.",
-      422,
-      "INVITATION_EMAIL_MISMATCH",
-      { email: invitation.email },
-    );
-  }
-}
-
-function debugCustomerMembership(membership: CustomerUser) {
-  const name = [membership.firstName, membership.lastName].filter(Boolean).join(" ");
-  return {
-    customerId: membership.customerId,
-    userId: membership.userId,
-    roleId: membership.roleId,
-    ...(membership.role ? {
-      roleKey: membership.role.key,
-      roleName: membership.role.name,
-    } : {}),
-    ...(name ? { name } : {}),
-    email: membership.email,
-    permissions: membership.permissions,
-    ...(membership.customer ? {
-      customer: {
-        id: membership.customer.id,
-        ...(membership.customer.name ? { name: membership.customer.name } : {}),
-      },
-    } : {}),
-    details: {
-      isOwner: membership.isOwner,
-      createdAt: membership.createdAt,
-      updatedAt: membership.updatedAt,
-    },
-  };
-}
-
-function withoutTeamError(
-  errors: CustomerAccountTeamErrors,
-  resource: CustomerAccountTeamResource,
-): CustomerAccountTeamErrors {
-  const next = { ...errors };
-  delete next[resource];
-  return next;
-}
-
-function replaceMember(
-  page: Paginated<CustomerUser> | null,
-  member: CustomerUser,
-): Paginated<CustomerUser> | null {
-  if (!page) return null;
-  const exists = page.items.some((item) => item.userId === member.userId);
-  return {
-    ...page,
-    items: exists
-      ? page.items.map((item) => item.userId === member.userId ? member : item)
-      : page.items,
-  };
-}
-
-function removeMemberFromPage(
-  page: Paginated<CustomerUser> | null,
-  userId: number,
-): Paginated<CustomerUser> | null {
-  if (!page || !page.items.some((item) => item.userId === userId)) return page;
-  return {
-    ...page,
-    items: page.items.filter((item) => item.userId !== userId),
-    count: Math.max(0, page.count - 1),
-  };
-}
-
-function addInvitationToPage(
-  page: Paginated<CustomerUserInvitation> | null,
-  invitation: CustomerUserInvitation,
-): Paginated<CustomerUserInvitation> | null {
-  if (!page) return null;
-  const withoutInvitation = page.items.filter((item) => item.id !== invitation.id);
-  return {
-    ...page,
-    items: [invitation, ...withoutInvitation].slice(0, page.limit),
-    count: withoutInvitation.length === page.items.length ? page.count + 1 : page.count,
-  };
-}
-
-function removeInvitationFromPage(
-  page: Paginated<CustomerUserInvitation> | null,
-  invitationId: number,
-): Paginated<CustomerUserInvitation> | null {
-  if (!page || !page.items.some((item) => item.id === invitationId)) return page;
-  return {
-    ...page,
-    items: page.items.filter((item) => item.id !== invitationId),
-    count: Math.max(0, page.count - 1),
-  };
-}
-
+/**
+ * The customer accounts of the signed-in user (`GET account/customers`) and the active one, remembered in a cookie.
+ * Part of `OminityProvider`.
+ */
 export function OminityCustomerAccountsProvider(props: OminityCustomerAccountsProviderProps) {
+  const cookieName = props.cookieName ?? DEFAULT_OMINITY_CUSTOMER_COOKIE;
   const auth = useAuth();
-  const client = useMemo(
-    () => props.client ?? createCustomerAccountsClient(props.clientOptions),
-    [props.client, props.clientOptions],
-  );
-  const autoLoadTeam = props.autoLoadTeam ?? true;
-  const teamPageSize = normalizedTeamPageSize(props.teamPageSize);
-  const [ready, setReady] = useState(false);
+  const clients = useOminityClients();
+  const userId = auth.user?.id ?? null;
+  const signedIn = auth.status === "authenticated";
+  const [memberships, setMemberships] = useState<ReadonlyArray<CustomerMembership>>([]);
+  const [activeCustomerId, setActiveCustomerId] = useState<number | null>(null);
+  const [loadedFor, setLoadedFor] = useState<number | null | undefined>(undefined);
   const [loading, setLoading] = useState(false);
-  const [teamLoading, setTeamLoading] = useState(false);
-  const [error, setError] = useState<CustomerAccountsError | null>(null);
-  const [teamErrors, setTeamErrors] = useState<CustomerAccountTeamErrors>({});
-  const [accountContext, setAccountContext] = useState<CustomerAccountContext>(EMPTY_ACCOUNT_CONTEXT);
-  const [team, setTeam] = useState<CustomerAccountTeamSnapshot>(EMPTY_TEAM_SNAPSHOT);
-  const [inspectedInvitation, setInspectedInvitation] = useState<CustomerUserInvitation | null>(null);
-  const [pendingMutations, setPendingMutations] = useState<ReadonlySet<CustomerAccountMutation>>(
-    new Set(),
-  );
-  const mutationCounts = useRef(new Map<CustomerAccountMutation, number>());
-  const contextRequest = useRef<{ revision: number; controller: AbortController } | null>(null);
-  const teamRequest = useRef<{ revision: number; controller: AbortController } | null>(null);
-  const nextRevision = useRef(0);
-  const activeCustomerId = useRef<number | null>(null);
+  const [error, setError] = useState<OminityActionError | null>(null);
+  const [pendingMutations, setPendingMutations] = useState<ReadonlySet<CustomerAccountMutation>>(new Set());
+  const generation = useRef(0);
 
-  const clearTeam = useCallback(() => {
-    teamRequest.current?.controller.abort();
-    teamRequest.current = null;
-    setTeam(EMPTY_TEAM_SNAPSHOT);
-    setTeamErrors({});
-    setTeamLoading(false);
-  }, []);
+  const choose = useCallback((list: ReadonlyArray<CustomerMembership>, preferred: number | null): CustomerAccountContext => {
+    const active = selectCustomerMembership(list, preferred);
+    const id = active?.customerId ?? null;
+    setMemberships(list);
+    setActiveCustomerId(id);
+    if (id !== null) writeBrowserCookie(cookieName, String(id), CUSTOMER_COOKIE_MAX_AGE);
+    else removeBrowserCookie(cookieName);
+    return { memberships: list, activeCustomerId: id, activeMembership: active };
+  }, [cookieName]);
 
-  const runContextRequest = useCallback(async (
-    operation: (signal: AbortSignal) => Promise<CustomerAccountContext>,
-  ): Promise<CustomerAccountContext> => {
-    contextRequest.current?.controller.abort();
-    const controller = new AbortController();
-    const revision = ++nextRevision.current;
-    contextRequest.current = { revision, controller };
+  const load = useCallback(async (preferred?: number | null): Promise<CustomerAccountContext> => {
+    const current = ++generation.current;
     setLoading(true);
-    setError(null);
-
     try {
-      const next = await operation(controller.signal);
-      if (contextRequest.current?.revision === revision) {
-        if (activeCustomerId.current !== next.activeCustomerId) clearTeam();
-        activeCustomerId.current = next.activeCustomerId;
-        setAccountContext(next);
-      }
-      return next;
-    } catch (caught) {
-      if (!isAbortError(caught) && contextRequest.current?.revision === revision) {
-        setError(normalizeError(caught));
-      }
-      throw caught;
-    } finally {
-      if (contextRequest.current?.revision === revision) {
-        contextRequest.current = null;
-        setLoading(false);
-      }
-    }
-  }, [clearTeam]);
-
-  const refreshContext = useCallback(
-    () => runContextRequest((signal) => client.getContext({ signal })),
-    [client, runContextRequest],
-  );
-
-  const switchCustomer = useCallback((customerId: number) => runContextRequest(
-    (signal) => client.switchCustomer(customerId, { signal }),
-  ), [client, runContextRequest]);
-
-  const createCustomer = useCallback((input: CreateCustomerAccountInput) => runContextRequest(
-    (signal) => client.createCustomer(input, { signal }),
-  ), [client, runContextRequest]);
-
-  useEffect(() => {
-    if (!auth.ready) {
-      setReady(false);
-      return;
-    }
-    if (!auth.user) {
-      contextRequest.current?.controller.abort();
-      contextRequest.current = null;
-      activeCustomerId.current = null;
-      setAccountContext(EMPTY_ACCOUNT_CONTEXT);
-      clearTeam();
-      setLoading(false);
+      const customers = [];
+      for await (const customer of await clients.user.account.customers({ limit: 100 })) customers.push(customer);
+      const list = customers.map((customer) => customerMembership(customer, userId));
+      if (current !== generation.current) return { memberships: list, activeCustomerId: null, activeMembership: null };
+      const remembered = Number(readBrowserCookie(cookieName));
       setError(null);
-      setReady(true);
-      return;
-    }
-
-    setReady(false);
-    void refreshContext()
-      .catch(() => undefined)
-      .finally(() => setReady(true));
-  }, [auth.ready, auth.user?.email, auth.user?.id, clearTeam, refreshContext]);
-
-  useEffect(() => () => {
-    contextRequest.current?.controller.abort();
-    teamRequest.current?.controller.abort();
-  }, []);
-
-  const loadMembers = useCallback(async (input: CustomerMemberListOptions = {}) => {
-    const requestedCustomerId = activeCustomerId.current;
-    try {
-      const page = await client.listMembers(input);
-      if (activeCustomerId.current === requestedCustomerId) {
-        setTeam((previous) => ({ ...previous, members: page }));
-        setTeamErrors((previous) => withoutTeamError(previous, "members"));
-      }
-      return page;
+      setLoadedFor(userId);
+      return choose(list, preferred ?? (Number.isInteger(remembered) ? remembered : null));
     } catch (caught) {
-      if (activeCustomerId.current === requestedCustomerId) {
-        setTeamErrors((previous) => ({ ...previous, members: normalizeError(caught) }));
+      const failure = asCustomerAccountsError(caught);
+      if (current === generation.current) {
+        setError(failure);
+        setLoadedFor(userId);
       }
-      throw caught;
-    }
-  }, [client]);
-
-  const loadInvitations = useCallback(async (input: CustomerInvitationListOptions = {}) => {
-    const requestedCustomerId = activeCustomerId.current;
-    try {
-      const page = await client.listInvitations(input);
-      if (activeCustomerId.current === requestedCustomerId) {
-        setTeam((previous) => ({ ...previous, invitations: page }));
-        setTeamErrors((previous) => withoutTeamError(previous, "invitations"));
-      }
-      return page;
-    } catch (caught) {
-      if (activeCustomerId.current === requestedCustomerId) {
-        setTeamErrors((previous) => ({ ...previous, invitations: normalizeError(caught) }));
-      }
-      throw caught;
-    }
-  }, [client]);
-
-  const loadRoles = useCallback(async (input: CustomerRoleListOptions = {}) => {
-    const requestedCustomerId = activeCustomerId.current;
-    try {
-      const page = await client.listRoles(input);
-      if (activeCustomerId.current === requestedCustomerId) {
-        setTeam((previous) => ({ ...previous, roles: page }));
-        setTeamErrors((previous) => withoutTeamError(previous, "roles"));
-      }
-      return page;
-    } catch (caught) {
-      if (activeCustomerId.current === requestedCustomerId) {
-        setTeamErrors((previous) => ({ ...previous, roles: normalizeError(caught) }));
-      }
-      throw caught;
-    }
-  }, [client]);
-
-  const loadPermissions = useCallback(async () => {
-    const requestedCustomerId = activeCustomerId.current;
-    try {
-      const catalog = await client.listPermissions();
-      if (activeCustomerId.current === requestedCustomerId) {
-        setTeam((previous) => ({ ...previous, permissionCatalog: catalog }));
-        setTeamErrors((previous) => withoutTeamError(previous, "permissions"));
-      }
-      return catalog;
-    } catch (caught) {
-      if (activeCustomerId.current === requestedCustomerId) {
-        setTeamErrors((previous) => ({ ...previous, permissions: normalizeError(caught) }));
-      }
-      throw caught;
-    }
-  }, [client]);
-
-  const refreshTeam = useCallback(async (): Promise<CustomerAccountTeamSnapshot> => {
-    teamRequest.current?.controller.abort();
-    const controller = new AbortController();
-    const revision = ++nextRevision.current;
-    teamRequest.current = { revision, controller };
-    setTeamLoading(true);
-    setTeamErrors({});
-
-    const options = { signal: controller.signal };
-    const results = await Promise.allSettled([
-      client.listMembers({ page: 1, limit: teamPageSize }, options),
-      client.listInvitations({ page: 1, limit: teamPageSize }, options),
-      client.listRoles({ page: 1, limit: teamPageSize }, options),
-      client.listPermissions(options),
-    ] as const);
-
-    const [members, invitations, roles, permissions] = results;
-    const next: CustomerAccountTeamSnapshot = {
-      members: members.status === "fulfilled" ? members.value : null,
-      invitations: invitations.status === "fulfilled" ? invitations.value : null,
-      roles: roles.status === "fulfilled" ? roles.value : null,
-      permissionCatalog: permissions.status === "fulfilled" ? permissions.value : null,
-    };
-    const nextErrors: CustomerAccountTeamErrors = {
-      ...(members.status === "rejected" && !isAbortError(members.reason)
-        ? { members: normalizeError(members.reason) }
-        : {}),
-      ...(invitations.status === "rejected" && !isAbortError(invitations.reason)
-        ? { invitations: normalizeError(invitations.reason) }
-        : {}),
-      ...(roles.status === "rejected" && !isAbortError(roles.reason)
-        ? { roles: normalizeError(roles.reason) }
-        : {}),
-      ...(permissions.status === "rejected" && !isAbortError(permissions.reason)
-        ? { permissions: normalizeError(permissions.reason) }
-        : {}),
-    };
-
-    if (teamRequest.current?.revision === revision) {
-      setTeam(next);
-      setTeamErrors(nextErrors);
-      setTeamLoading(false);
-      teamRequest.current = null;
-    }
-    return next;
-  }, [client, teamPageSize]);
-
-  const permissionSignature = accountContext.activeMembership?.permissions.join("\u0000") ?? "";
-  useEffect(() => {
-    if (
-      !autoLoadTeam
-      || !accountContext.activeCustomerId
-      || !hasCustomerPermission(accountContext.activeMembership, "commerce.users.view")
-    ) {
-      clearTeam();
-      return;
-    }
-    void refreshTeam();
-  }, [
-    accountContext.activeCustomerId,
-    autoLoadTeam,
-    clearTeam,
-    permissionSignature,
-    refreshTeam,
-  ]);
-
-  const withMutation = useCallback(async <T,>(
-    mutation: CustomerAccountMutation,
-    operation: () => Promise<T>,
-  ): Promise<T> => {
-    mutationCounts.current.set(mutation, (mutationCounts.current.get(mutation) ?? 0) + 1);
-    setPendingMutations(new Set(mutationCounts.current.keys()));
-    setError(null);
-    try {
-      return await operation();
-    } catch (caught) {
-      if (!isAbortError(caught)) setError(normalizeError(caught));
-      throw caught;
+      throw failure;
     } finally {
-      const remaining = (mutationCounts.current.get(mutation) ?? 1) - 1;
-      if (remaining > 0) mutationCounts.current.set(mutation, remaining);
-      else mutationCounts.current.delete(mutation);
-      setPendingMutations(new Set(mutationCounts.current.keys()));
+      if (current === generation.current) setLoading(false);
+    }
+  }, [choose, clients.user, cookieName, userId]);
+
+  useEffect(() => {
+    if (!auth.ready) return;
+    if (!signedIn) {
+      generation.current += 1;
+      setMemberships([]);
+      setActiveCustomerId(null);
+      setLoadedFor(null);
+      return;
+    }
+    void load().catch(() => undefined);
+  }, [auth.ready, signedIn, load]);
+
+  const mutate = useCallback(async <T,>(mutation: CustomerAccountMutation, action: () => Promise<T>): Promise<T> => {
+    setPendingMutations((current) => new Set(current).add(mutation));
+    setError(null);
+    try {
+      return await action();
+    } catch (caught) {
+      const failure = asCustomerAccountsError(caught);
+      setError(failure);
+      throw failure;
+    } finally {
+      setPendingMutations((current) => {
+        const next = new Set(current);
+        next.delete(mutation);
+        return next;
+      });
     }
   }, []);
 
-  const createInvitation = useCallback((input: CreateCustomerInvitationInput) => withMutation(
-    "invite",
-    async () => {
-      const customerId = activeCustomerId.current;
-      const invitation = await client.createInvitation(input);
-      if (activeCustomerId.current === customerId) {
-        setTeam((previous) => ({
-          ...previous,
-          invitations: addInvitationToPage(previous.invitations, invitation),
-        }));
-      }
-      return invitation;
-    },
-  ), [client, withMutation]);
-
-  const updateMemberRole = useCallback((input: UpdateCustomerMemberRoleInput) => withMutation(
-    `member:${input.userId}:role`,
-    async () => {
-      const customerId = activeCustomerId.current;
-      const member = await client.updateMemberRole(input);
-      if (activeCustomerId.current === customerId) {
-        setTeam((previous) => ({
-          ...previous,
-          members: replaceMember(previous.members, member),
-        }));
-        if (member.userId === auth.user?.id) {
-          setAccountContext((previous) => ({
-            ...previous,
-            memberships: previous.memberships.map((item) => (
-              item.customerId === member.customerId ? member : item
-            )),
-            activeMembership: previous.activeCustomerId === member.customerId
-              ? member
-              : previous.activeMembership,
-          }));
-        }
-      }
-      return member;
-    },
-  ), [auth.user?.id, client, withMutation]);
-
-  const removeMember = useCallback((userId: number) => withMutation(
-    `member:${userId}:remove`,
-    async () => {
-      const customerId = activeCustomerId.current;
-      await client.removeMember(userId);
-      if (activeCustomerId.current === customerId) {
-        setTeam((previous) => ({
-          ...previous,
-          members: removeMemberFromPage(previous.members, userId),
-        }));
-        if (userId === auth.user?.id) await refreshContext();
-      }
-    },
-  ), [auth.user?.id, client, refreshContext, withMutation]);
-
-  const revokeInvitation = useCallback((invitationId: number) => withMutation(
-    `invitation:${invitationId}:revoke`,
-    async () => {
-      const customerId = activeCustomerId.current;
-      await client.revokeInvitation(invitationId);
-      if (activeCustomerId.current === customerId) {
-        setTeam((previous) => ({
-          ...previous,
-          invitations: removeInvitationFromPage(previous.invitations, invitationId),
-        }));
-        setInspectedInvitation((previous) => previous?.id === invitationId ? null : previous);
-      }
-    },
-  ), [client, withMutation]);
-
-  const inspectInvitation = useCallback(async (token: string) => {
-    setError(null);
-    setInspectedInvitation(null);
-    try {
-      const invitation = await client.inspectInvitation(token);
-      setInspectedInvitation(invitation);
-      return invitation;
-    } catch (caught) {
-      setError(normalizeError(caught));
-      throw caught;
-    }
-  }, [client]);
-
-  const acceptInvitation = useCallback((token: string) => withMutation(
-    "accept-invitation",
-    async () => {
-      const membership = await client.acceptInvitation(token);
-      setInspectedInvitation(null);
-      try {
-        await refreshContext();
-      } catch {
-        setAccountContext((previous) => ({
-          memberships: [
-            membership,
-            ...previous.memberships.filter((item) => item.customerId !== membership.customerId),
-          ],
-          activeCustomerId: membership.customerId,
-          activeMembership: membership,
-        }));
-        activeCustomerId.current = membership.customerId;
-      }
-      return membership;
-    },
-  ), [client, refreshContext, withMutation]);
-
-  const signInAndAcceptInvitation = useCallback(async (
-    token: string,
-    input: OminityAuthSignInInput,
-  ): Promise<CustomerInvitationAuthenticationResult> => {
-    const invitation = await inspectInvitation(token);
-    requireMatchingInvitationEmail(invitation, input.email ?? "");
-    const result = await auth.signIn(input);
-    if (result.status === "mfa_required") {
-      return { status: "requires-mfa", invitation, methods: result.methods };
-    }
-    if (result.status === "verification_required") {
-      return { status: "requires-verification", invitation, email: result.email, resendAvailableAt: result.resendAvailableAt };
-    }
-    if (result.status !== "authenticated") return { status: "requires-sign-in", invitation };
-    return { status: "accepted", invitation, membership: await acceptInvitation(token) };
-  }, [acceptInvitation, auth, inspectInvitation]);
-
-  const registerAndAcceptInvitation = useCallback(async (
-    token: string,
-    input: OminityAuthRegisterInput,
-  ): Promise<CustomerInvitationAuthenticationResult> => {
-    const invitation = await inspectInvitation(token);
-    requireMatchingInvitationEmail(invitation, input.email ?? "");
-    const result = await auth.register(input);
-    if (result.status === "verification_required") {
-      return { status: "requires-verification", invitation, email: result.email, resendAvailableAt: result.resendAvailableAt };
-    }
-    if (result.status !== "authenticated") return { status: "requires-sign-in", invitation };
-    return { status: "accepted", invitation, membership: await acceptInvitation(token) };
-  }, [acceptInvitation, auth, inspectInvitation]);
-
-  const can = useCallback(
-    (permission: string) => hasCustomerPermission(accountContext.activeMembership, permission),
-    [accountContext.activeMembership],
-  );
-  const canAll = useCallback(
-    (required: CustomerPermissionRequirement) => hasEveryCustomerPermission(
-      accountContext.activeMembership,
-      required,
-    ),
-    [accountContext.activeMembership],
-  );
-  const canAny = useCallback(
-    (required: CustomerPermissionRequirement) => hasAnyCustomerPermission(
-      accountContext.activeMembership,
-      required,
-    ),
-    [accountContext.activeMembership],
-  );
-  const clearError = useCallback(() => setError(null), []);
-  const isMutationPending = useCallback(
-    (mutation: CustomerAccountMutation) => pendingMutations.has(mutation),
-    [pendingMutations],
-  );
+  const activeMembership = memberships.find((membership) => membership.customerId === activeCustomerId) ?? null;
+  const ready = auth.ready && (!signedIn || loadedFor === userId);
 
   const value = useMemo<OminityCustomerAccountsContextValue>(() => ({
-    client,
     ready,
     loading,
-    teamLoading,
     error,
-    teamErrors,
-    memberships: accountContext.memberships,
-    activeCustomerId: accountContext.activeCustomerId,
-    activeMembership: accountContext.activeMembership,
-    members: team.members,
-    invitations: team.invitations,
-    roles: team.roles,
-    permissionCatalog: team.permissionCatalog,
-    inspectedInvitation,
+    memberships,
+    activeCustomerId,
+    activeMembership,
+    customerClient: activeCustomerId !== null ? clients.forCustomer(activeCustomerId) : null,
     pendingMutations,
-    can,
-    canAll,
-    canAny,
-    isMutationPending,
-    clearError,
-    refreshContext,
-    switchCustomer,
-    createCustomer,
-    refreshTeam,
-    loadMembers,
-    loadInvitations,
-    loadRoles,
-    loadPermissions,
-    createInvitation,
-    updateMemberRole,
-    removeMember,
-    revokeInvitation,
-    inspectInvitation,
-    acceptInvitation,
-    signInAndAcceptInvitation,
-    registerAndAcceptInvitation,
-  }), [
-    client,
-    ready,
-    loading,
-    teamLoading,
-    error,
-    teamErrors,
-    accountContext,
-    team,
-    inspectedInvitation,
-    pendingMutations,
-    can,
-    canAll,
-    canAny,
-    isMutationPending,
-    clearError,
-    refreshContext,
-    switchCustomer,
-    createCustomer,
-    refreshTeam,
-    loadMembers,
-    loadInvitations,
-    loadRoles,
-    loadPermissions,
-    createInvitation,
-    updateMemberRole,
-    removeMember,
-    revokeInvitation,
-    inspectInvitation,
-    acceptInvitation,
-    signInAndAcceptInvitation,
-    registerAndAcceptInvitation,
-  ]);
+    can: (permission) => hasCustomerPermission(activeMembership, permission),
+    canAll: (required) => hasEveryCustomerPermission(activeMembership, required),
+    canAny: (required) => hasAnyCustomerPermission(activeMembership, required),
+    isMutationPending: (mutation) => pendingMutations.has(mutation),
+    clearError: () => setError(null),
+    refreshContext: () => load(activeCustomerId),
+    switchCustomer: (customerId) => mutate("switch", async () => {
+      if (!memberships.some((membership) => membership.customerId === customerId)) {
+        throw new CustomerAccountsError("You are not a member of this customer account.", 403, "customer.not_a_member");
+      }
+      return choose(memberships, customerId);
+    }),
+    createCustomer: (input) => mutate("create", async () => {
+      const customer = await clients.user.account.createCustomer({ ...input });
+      return load(customer.id);
+    }),
+    inspectInvitation: (token) => clients.public.auth.invitation(token).catch((caught: unknown) => {
+      throw asCustomerAccountsError(caught);
+    }),
+    acceptInvitation: (token) => mutate("acceptInvitation", async () => {
+      const customer = await clients.user.account.acceptInvitation(token, { retries: false });
+      return load(customer.id);
+    }),
+  }), [activeCustomerId, activeMembership, choose, clients, error, load, loading, memberships, mutate, pendingMutations, ready]);
 
-  const debugCustomer = useMemo<OminityDebugCustomerInfo>(() => ({
-    enabled: true,
-    ready,
-    loading,
-    activeCustomerId: accountContext.activeCustomerId,
-    activeMembership: accountContext.activeMembership
-      ? debugCustomerMembership(accountContext.activeMembership)
-      : null,
-    memberships: accountContext.memberships.map(debugCustomerMembership),
-    ...(team.members ? { memberCount: team.members.count } : {}),
-    ...(team.invitations ? { invitationCount: team.invitations.count } : {}),
-    ...(team.roles ? { roles: team.roles.items.map((role) => ({
-      id: role.id,
-      key: role.key,
-      name: role.name,
-    })) } : {}),
-    ...(team.permissionCatalog ? {
-      permissionCatalog: team.permissionCatalog.permissions.map((permission) => permission.key),
-    } : {}),
-    pendingMutations: Array.from(pendingMutations),
-    actions: {
-      refresh: async () => {
-        await refreshContext();
-      },
-      switchCustomer: async (customerId) => {
-        const parsed = typeof customerId === "number" ? customerId : Number.parseInt(customerId, 10);
-        if (Number.isSafeInteger(parsed)) {
-          await switchCustomer(parsed);
-        }
-      },
-    },
-    details: {
-      teamLoading,
-      teamErrors: Object.fromEntries(
-        Object.entries(teamErrors).map(([resource, resourceError]) => [
-          resource,
-          resourceError?.message,
-        ]),
-      ),
-      permissionGroups: team.permissionCatalog?.groups,
-      inspectedInvitationId: inspectedInvitation?.id,
-    },
-  }), [
-    accountContext,
-    inspectedInvitation?.id,
-    loading,
-    pendingMutations,
-    ready,
-    refreshContext,
-    switchCustomer,
-    team.invitations?.count,
-    team.members?.count,
-    team.permissionCatalog,
-    team.roles?.items,
-    teamErrors,
-    teamLoading,
-  ]);
-  useOminityDebugCapability("customer", debugCustomer);
-
-  return (
-    <CustomerAccountsContext.Provider value={value}>
-      {props.children}
-    </CustomerAccountsContext.Provider>
-  );
+  return <CustomerAccountsContext.Provider value={value}>{props.children}</CustomerAccountsContext.Provider>;
 }
 
 export function useOminityCustomerAccounts(): OminityCustomerAccountsContextValue {
   const value = useContext(CustomerAccountsContext);
-  if (!value) {
-    throw new Error(
-      "useOminityCustomerAccounts must be used inside OminityCustomerAccountsProvider.",
-    );
-  }
+  if (!value) throw new Error("useOminityCustomerAccounts must be used inside OminityProvider.");
   return value;
 }
 
-export function useCustomerPermission(
-  required: CustomerPermissionRequirement,
-  mode: "all" | "any" = "all",
-): boolean {
+/** Whether the active membership has the permission(s). */
+export function useCustomerPermission(required: CustomerPermissionRequirement, mode: "all" | "any" = "all"): boolean {
   const accounts = useOminityCustomerAccounts();
   return mode === "any" ? accounts.canAny(required) : accounts.canAll(required);
 }
 
-export interface OminityCustomerQueryContext {
-  readonly client: CustomerAccountsClient;
+export interface CustomerPermissionBoundaryProps {
+  readonly permission: CustomerPermissionRequirement;
+  readonly mode?: "all" | "any" | undefined;
+  readonly fallback?: ReactNode;
+  readonly children: ReactNode;
+}
+
+/** Renders `children` only when the active membership has the permission(s). */
+export function CustomerPermissionBoundary(props: CustomerPermissionBoundaryProps) {
+  return <>{useCustomerPermission(props.permission, props.mode) ? props.children : (props.fallback ?? null)}</>;
+}
+
+export interface OminityCustomerSdkContext {
   readonly customerId: number;
-  readonly signal: AbortSignal;
 }
 
-export type OminityCustomerQueryLoader<TData> = (
-  context: OminityCustomerQueryContext,
-) => Promise<TData>;
-
-export interface UseOminityCustomerQueryOptions<TData>
-  extends UseOminityQueryOptions<TData> {
-  readonly permission?: CustomerPermissionRequirement;
-  readonly permissionMode?: "all" | "any";
+export interface UseOminityCustomerSdkOptions {
+  /** Only loads when the active customer membership has these permissions. */
+  readonly permission?: CustomerPermissionRequirement | undefined;
+  readonly permissionMode?: "all" | "any" | undefined;
 }
 
-interface CustomerQueryEnvelope<TData> {
-  readonly customerId: number;
-  readonly data: TData;
-}
-
-/**
- * Loads active-customer data and automatically reloads when the selected
- * account changes. Results from the previous account are never exposed.
- */
-export function useOminityCustomerQuery<TData>(
-  loader: OminityCustomerQueryLoader<TData>,
-  options: UseOminityCustomerQueryOptions<TData> = {},
-): UseOminityQueryResult<TData> {
+function useActiveCustomer(options: UseOminityCustomerSdkOptions): { customerId: number | null; client: ChannelClient | null; enabled: boolean } {
   const accounts = useOminityCustomerAccounts();
-  const loaderRef = useRef(loader);
-  loaderRef.current = loader;
-  const customerId = accounts.activeCustomerId;
   const allowed = !options.permission
-    || (options.permissionMode === "any"
-      ? accounts.canAny(options.permission)
-      : accounts.canAll(options.permission));
-  const enabled = (options.enabled ?? true) && accounts.ready && customerId !== null && allowed;
-  const queryLoader = useCallback(async ({ signal }: { signal: AbortSignal }) => {
-    if (customerId === null) {
-      throw new CustomerAccountsError(
-        "No customer account is active.",
-        409,
-        "NO_ACTIVE_CUSTOMER",
-      );
-    }
-    return {
-      customerId,
-      data: await loaderRef.current({ client: accounts.client, customerId, signal }),
-    };
-  }, [accounts.client, customerId]);
-  const query = useOminityQuery<CustomerQueryEnvelope<TData>>(queryLoader, {
-    enabled,
-    ...(typeof options.initialData !== "undefined" && customerId !== null
-      ? { initialData: { customerId, data: options.initialData } }
-      : {}),
-    ...(options.onError ? { onError: options.onError } : {}),
-  });
-  const current = enabled && query.data?.customerId === customerId
-    ? query.data.data
-    : undefined;
-
+    || (options.permissionMode === "any" ? accounts.canAny(options.permission) : accounts.canAll(options.permission));
   return {
-    data: current,
-    error: query.error,
-    loading: enabled && (query.loading || typeof current === "undefined"),
-    ready: !enabled || (query.ready && typeof current !== "undefined"),
-    async refresh() {
-      const result = await query.refresh();
-      return result?.customerId === customerId ? result.data : undefined;
-    },
+    customerId: accounts.activeCustomerId,
+    client: accounts.customerClient,
+    enabled: accounts.ready && accounts.activeCustomerId !== null && allowed,
   };
 }
 
-export interface CustomerPermissionBoundaryProps {
-  readonly required: CustomerPermissionRequirement;
-  readonly mode?: "all" | "any";
-  readonly children: ReactNode;
-  readonly fallback?: ReactNode;
+/**
+ * `useOminitySdkQuery` for the active customer: the client sends `Ominity-Customer`. Reloads when the customer is
+ * switched and never returns the previous customer's data.
+ */
+export function useOminityCustomerSdkQuery<TData>(
+  loader: (sdk: ChannelClient, context: OminitySdkQueryContext & OminityCustomerSdkContext) => Promise<TData>,
+  options: Omit<UseOminitySdkQueryOptions<TData>, "client"> & UseOminityCustomerSdkOptions = {},
+): UseOminityQueryResult<TData> {
+  const { customerId, client, enabled } = useActiveCustomer(options);
+  const loaderRef = useRef(loader);
+  loaderRef.current = loader;
+  const fallback = useOminityClients().user;
+
+  return useOminitySdkQuery(
+    (sdk, context) => loaderRef.current(sdk, { ...context, customerId: customerId as number }),
+    { ...options, client: client ?? fallback, key: [customerId, options.key], enabled: (options.enabled ?? true) && enabled },
+  );
 }
 
-export function CustomerPermissionBoundary(props: CustomerPermissionBoundaryProps) {
-  const allowed = useCustomerPermission(props.required, props.mode ?? "all");
-  return allowed ? props.children : (props.fallback ?? null);
+/** `useOminitySdkPaginatedQuery` for the active customer (`Ominity-Customer`). */
+export function useOminityCustomerSdkPaginatedQuery<TItem>(
+  loader: (sdk: ChannelClient, context: OminitySdkPageContext & OminityCustomerSdkContext) => Promise<Page<TItem>>,
+  options: Omit<UseOminitySdkPaginatedQueryOptions, "client"> & UseOminityCustomerSdkOptions = {},
+): UseOminitySdkPaginatedQueryResult<TItem> {
+  const { customerId, client, enabled } = useActiveCustomer(options);
+  const loaderRef = useRef(loader);
+  loaderRef.current = loader;
+  const fallback = useOminityClients().user;
+
+  return useOminitySdkPaginatedQuery(
+    (sdk, context) => loaderRef.current(sdk, { ...context, customerId: customerId as number }),
+    { ...options, client: client ?? fallback, key: [customerId, options.key], enabled: (options.enabled ?? true) && enabled },
+  );
+}
+
+/** `useOminitySdkMutation` for the active customer (`Ominity-Customer`). */
+export function useOminityCustomerSdkMutation<TInput, TResult>(
+  action: (sdk: ChannelClient, input: TInput, context: OminityCustomerSdkContext) => Promise<TResult>,
+  options: UseOminityMutationOptions<TResult> = {},
+): UseOminityMutationResult<TInput, TResult> {
+  const accounts = useOminityCustomerAccounts();
+  const customerId = accounts.activeCustomerId;
+  const actionRef = useRef(action);
+  actionRef.current = action;
+  const fallback = useOminityClients().user;
+
+  return useOminitySdkMutation((sdk, input: TInput) => {
+    if (customerId === null) {
+      throw new CustomerAccountsError("No customer account is active.", 409, "no_active_customer");
+    }
+    return actionRef.current(sdk, input, { customerId });
+  }, { ...options, client: accounts.customerClient ?? fallback });
+}
+
+/**
+ * The team of the active customer: members, invitations and roles, and the changes to them
+ * (`commerce.customer.users.view` / `.manage`).
+ */
+export function useCustomerTeam(options: { readonly pageSize?: number | undefined } = {}) {
+  const accounts = useOminityCustomerAccounts();
+  const canView = accounts.can("commerce.customer.users.view");
+  const canManage = accounts.can("commerce.customer.users.manage");
+  const members = useOminityCustomerSdkPaginatedQuery<CustomerUser>(
+    (sdk, { customerId, page, limit, signal }) => sdk.commerce.customers.users.list(customerId, { page, limit }, { signal }),
+    { pageSize: options.pageSize, permission: "commerce.customer.users.view" },
+  );
+  const invitations = useOminityCustomerSdkPaginatedQuery<CustomerInvitation>(
+    (sdk, { customerId, page, limit, signal }) => sdk.commerce.customers.invitations.list(customerId, { page, limit }, { signal }),
+    { pageSize: options.pageSize, permission: "commerce.customer.users.manage" },
+  );
+  const roles = useOminityCustomerSdkQuery(
+    async (sdk, { customerId, signal }) => (await sdk.commerce.customers.roles(customerId, { signal })).items as ReadonlyArray<CustomerRole>,
+    { permission: "commerce.customer.users.view" },
+  );
+
+  const invite = useOminityCustomerSdkMutation((sdk, input: CreateCustomerInvitationInput, { customerId }) =>
+    sdk.commerce.customers.invitations.create(customerId, { ...input }), { onSuccess: async () => invitations.refresh() });
+  const updateRole = useOminityCustomerSdkMutation((sdk, input: UpdateCustomerMemberRoleInput, { customerId }) =>
+    sdk.commerce.customers.users.update(customerId, input.userId, { roleId: input.roleId }), { onSuccess: async () => members.refresh() });
+  const removeMember = useOminityCustomerSdkMutation(async (sdk, userId: number, { customerId }) => {
+    await sdk.commerce.customers.users.delete(customerId, userId);
+  }, { onSuccess: async () => members.refresh() });
+  const revokeInvitation = useOminityCustomerSdkMutation(async (sdk, invitationId: number, { customerId }) => {
+    await sdk.commerce.customers.invitations.delete(customerId, invitationId);
+  }, { onSuccess: async () => invitations.refresh() });
+
+  return {
+    canView,
+    canManage,
+    members,
+    invitations,
+    roles: roles.data ?? [],
+    rolesLoading: roles.loading,
+    invite: invite.execute,
+    updateMemberRole: updateRole.execute,
+    removeMember: removeMember.execute,
+    revokeInvitation: revokeInvitation.execute,
+    pending: invite.pending || updateRole.pending || removeMember.pending || revokeInvitation.pending,
+    error: invite.error ?? updateRole.error ?? removeMember.error ?? revokeInvitation.error ?? null,
+  };
 }
