@@ -2,24 +2,30 @@ import type { Customer } from "@ominity/api-typescript/channel";
 
 import type { CustomerMembership, CustomerPermissionRequirement } from "./types.js";
 
-/** The customer permissions of the Channel API (as the legacy customer endpoints). */
+/**
+ * The customer permissions of the Channel API (the platform's `CustomerPermission` and the Subscriptions module's
+ * `SubscriptionCustomerPermissions`). The `…Notify` ones decide who gets the emails.
+ */
 export const CUSTOMER_PERMISSIONS = {
   customerView: "commerce.customer.view",
   customerManage: "commerce.customer.manage",
   addressesView: "commerce.addresses.view",
   addressesManage: "commerce.addresses.manage",
-  usersView: "commerce.customer.users.view",
-  usersManage: "commerce.customer.users.manage",
+  usersView: "commerce.users.view",
+  usersManage: "commerce.users.manage",
   ordersView: "commerce.orders.view",
   ordersPlace: "commerce.orders.place",
-  ordersManage: "commerce.orders.manage",
   invoicesView: "commerce.invoices.view",
+  invoicesNotify: "commerce.invoices.notify",
   paymentsView: "commerce.payments.view",
   paymentsManage: "commerce.payments.manage",
-  subscriptionsView: "subscriptions.view",
-  subscriptionsManage: "subscriptions.manage",
+  paymentsNotify: "commerce.payments.notify",
+  subscriptionsView: "commerce.subscriptions.view",
+  subscriptionsManage: "commerce.subscriptions.manage",
   mandatesView: "commerce.mandates.view",
   mandatesManage: "commerce.mandates.manage",
+  mandatesNotify: "commerce.mandates.notify",
+  auditLogView: "commerce.audit_log.view",
 } as const;
 
 export type KnownCustomerPermission = typeof CUSTOMER_PERMISSIONS[keyof typeof CUSTOMER_PERMISSIONS];

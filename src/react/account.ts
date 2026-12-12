@@ -10,6 +10,7 @@ import type {
   Payment,
   Subscription,
   SubscriptionChange,
+  SubscriptionChangeQuoteInput,
 } from "@ominity/api-typescript/channel";
 import { useCallback, useState } from "react";
 
@@ -183,11 +184,14 @@ function useSubscriptionActions(refresh: () => Promise<unknown>) {
   return {
     pending,
     actionError: error,
-    /** What the subscription can change to (products, intervals). */
+    /** The offers the subscription can change to, each with its quote at the default timing. */
     options: (subscriptionId: number) => run(() => call((sdk, customerId) => sdk.subscriptions.options(customerId, subscriptionId))),
-    /** Prices a change (`{ productId, offerId, intervalId, seats, timing }` as the options allow); confirm it with `confirmChange`. */
-    quoteChange: (subscriptionId: number, input: Readonly<Record<string, unknown>>): Promise<SubscriptionChange> => run(() =>
-      call((sdk, customerId) => sdk.subscriptions.quoteChange(customerId, subscriptionId, { ...input }))),
+    /**
+     * Prices a change to another offer (`toOfferId`, one of the options) or to another number of `seats`, with a
+     * `timing` where the merchant allows one; confirm it with `confirmChange`.
+     */
+    quoteChange: (subscriptionId: number, input: SubscriptionChangeQuoteInput): Promise<SubscriptionChange> => run(() =>
+      call((sdk, customerId) => sdk.subscriptions.quoteChange(customerId, subscriptionId, input))),
     /** Makes a quoted change (by its quote's id). */
     confirmChange: (subscriptionId: number, quoteId: string | number): Promise<SubscriptionChange> => after(() =>
       call((sdk, customerId) => sdk.subscriptions.change(customerId, subscriptionId, { quoteId }))),

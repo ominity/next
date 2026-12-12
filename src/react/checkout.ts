@@ -13,9 +13,10 @@ import { useOminityClients } from "../sdk/react.js";
 import { useCart, type OminityCartContextValue } from "./cart.js";
 
 export interface OminityPaymentInput {
-  /** One of `paymentMethods` (its `id`). */
-  readonly paymentMethodId: string;
-  readonly issuerId?: string | undefined;
+  /** One of `paymentMethods` (its numeric `id`). */
+  readonly paymentMethodId: number;
+  /** One of `issuers(paymentMethodId)` (its `id`), for methods with issuers. */
+  readonly issuerId?: number | undefined;
   /** Where the payment provider sends the shopper back; must be on one of the channel's domains. */
   readonly redirectUrl: string;
 }
@@ -33,7 +34,8 @@ export interface UseCheckoutResult extends OminityCartContextValue {
   readonly checkoutPending: boolean;
   readonly checkoutError: OminityActionError | null;
   selectShippingMethod(shippingMethodId: string): Promise<void>;
-  issuers(paymentMethodId: string): Promise<ReadonlyArray<PaymentIssuer>>;
+  /** The enabled issuers of a payment method (iDEAL's banks). */
+  issuers(paymentMethodId: number): Promise<ReadonlyArray<PaymentIssuer>>;
   /**
    * Places the order from the cart (`POST commerce/carts/{cart}/checkout`). A retry after a failed attempt reuses
    * the same idempotency key, so the order is never placed twice. Starts a new cart afterwards.
@@ -132,7 +134,7 @@ export function useCheckout(options: { readonly loadMethods?: boolean } = {}): U
     pay: (orderId, input) => run(() => cart.orderClient(orderId).commerce.orders.payments.create(orderId, {
       paymentMethodId: input.paymentMethodId,
       redirectUrl: input.redirectUrl,
-      ...(input.issuerId ? { issuerId: input.issuerId } : {}),
+      ...(input.issuerId !== undefined ? { issuerId: input.issuerId } : {}),
     }, { idempotencyKey: newKey() })),
     getOrder: (orderId) => run(() => cart.orderClient(orderId).commerce.orders.get(orderId)),
     listPayments: (orderId) => run(async () => (await cart.orderClient(orderId).commerce.orders.payments.list(orderId)).items),

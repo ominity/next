@@ -200,15 +200,18 @@ export function OminityCustomerAccountsProvider(props: OminityCustomerAccountsPr
       return choose(memberships, customerId);
     }),
     createCustomer: (input) => mutate("create", async () => {
-      const customer = await clients.user.account.createCustomer({ ...input });
+      const customer = await clients.user.account.createCustomer({
+        ...(input.type ? { type: input.type } : {}),
+        ...(input.name !== undefined ? { name: input.name } : {}),
+      });
       return load(customer.id);
     }),
     inspectInvitation: (token) => clients.public.auth.invitation(token).catch((caught: unknown) => {
       throw asCustomerAccountsError(caught);
     }),
     acceptInvitation: (token) => mutate("acceptInvitation", async () => {
-      const customer = await clients.user.account.acceptInvitation(token, { retries: false });
-      return load(customer.id);
+      const membership = await clients.user.account.acceptInvitation(token, { retries: false });
+      return load(membership.customerId);
     }),
   }), [activeCustomerId, activeMembership, choose, clients, error, load, loading, memberships, mutate, pendingMutations, ready]);
 
@@ -316,27 +319,32 @@ export function useOminityCustomerSdkMutation<TInput, TResult>(
 
 /**
  * The team of the active customer: members, invitations and roles, and the changes to them
- * (`commerce.customer.users.view` / `.manage`).
+ * (`commerce.users.view` / `.manage`).
  */
 export function useCustomerTeam(options: { readonly pageSize?: number | undefined } = {}) {
   const accounts = useOminityCustomerAccounts();
-  const canView = accounts.can("commerce.customer.users.view");
-  const canManage = accounts.can("commerce.customer.users.manage");
+  const canView = accounts.can("commerce.users.view");
+  const canManage = accounts.can("commerce.users.manage");
   const members = useOminityCustomerSdkPaginatedQuery<CustomerUser>(
     (sdk, { customerId, page, limit, signal }) => sdk.commerce.customers.users.list(customerId, { page, limit }, { signal }),
-    { pageSize: options.pageSize, permission: "commerce.customer.users.view" },
+    { pageSize: options.pageSize, permission: "commerce.users.view" },
   );
   const invitations = useOminityCustomerSdkPaginatedQuery<CustomerInvitation>(
     (sdk, { customerId, page, limit, signal }) => sdk.commerce.customers.invitations.list(customerId, { page, limit }, { signal }),
-    { pageSize: options.pageSize, permission: "commerce.customer.users.manage" },
+    { pageSize: options.pageSize, permission: "commerce.users.manage" },
   );
   const roles = useOminityCustomerSdkQuery(
     async (sdk, { customerId, signal }) => (await sdk.commerce.customers.roles(customerId, { signal })).items as ReadonlyArray<CustomerRole>,
-    { permission: "commerce.customer.users.view" },
+    { permission: "commerce.users.view" },
   );
 
   const invite = useOminityCustomerSdkMutation((sdk, input: CreateCustomerInvitationInput, { customerId }) =>
-    sdk.commerce.customers.invitations.create(customerId, { ...input }), { onSuccess: async () => invitations.refresh() });
+    sdk.commerce.customers.invitations.create(customerId, {
+      email: input.email,
+      roleId: input.roleId,
+      acceptUrl: input.acceptUrl,
+      ...(input.language ? { language: input.language } : {}),
+    }), { onSuccess: async () => invitations.refresh() });
   const updateRole = useOminityCustomerSdkMutation((sdk, input: UpdateCustomerMemberRoleInput, { customerId }) =>
     sdk.commerce.customers.users.update(customerId, input.userId, { roleId: input.roleId }), { onSuccess: async () => members.refresh() });
   const removeMember = useOminityCustomerSdkMutation(async (sdk, userId: number, { customerId }) => {

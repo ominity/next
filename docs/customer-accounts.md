@@ -42,9 +42,10 @@ const canManageTeam = usePermission(CUSTOMER_PERMISSIONS.usersManage);
 </Can>
 ```
 
-`CUSTOMER_PERMISSIONS` holds the names: `commerce.customer.view`/`.manage`, `commerce.customer.users.view`/`.manage`,
-`commerce.addresses.*`, `commerce.orders.view`/`.place`/`.manage`, `commerce.invoices.view`,
-`commerce.payments.view`/`.manage`, `commerce.mandates.view`/`.manage`, `subscriptions.view`/`.manage`.
+`CUSTOMER_PERMISSIONS` holds the names: `commerce.customer.view`/`.manage`, `commerce.users.view`/`.manage`,
+`commerce.addresses.*`, `commerce.orders.view`/`.place`, `commerce.invoices.view`/`.notify`,
+`commerce.payments.view`/`.manage`/`.notify`, `commerce.mandates.view`/`.manage`/`.notify`,
+`commerce.subscriptions.view`/`.manage` and `commerce.audit_log.view`.
 
 Owners can do everything. When Ominity does not say which permissions a membership has, the checks allow the action
 and Ominity decides; the UI checks are a convenience, never the authorization.
@@ -70,7 +71,7 @@ Lists are paginated like `useOminitySdkPaginatedQuery` (`items`, `page`, `next`,
 ```tsx
 const subscriptions = useSubscriptions();
 const options = await subscriptions.options(subscription.id);
-const quote = await subscriptions.quoteChange(subscription.id, { offerId: 12 });
+const quote = await subscriptions.quoteChange(subscription.id, { toOfferId: 12 });
 await subscriptions.confirmChange(subscription.id, quote.id);
 await subscriptions.withdrawChange(subscription.id, change.id);
 
@@ -91,13 +92,17 @@ Changes and cancellations are quoted first; confirming sends the quote's id. `us
 const team = useCustomerTeam();
 
 team.members; team.invitations; team.roles;
-await team.invite({ email: "new.colleague@example.test", roleId: 3 });
+await team.invite({
+  email: "new.colleague@example.test",
+  roleId: 3,
+  acceptUrl: `${location.origin}/invitations/{token}`, // {token} becomes the invitation's token
+});
 await team.updateMemberRole({ userId: 9, roleId: 4 });
 await team.removeMember(9);
 await team.revokeInvitation(invitation.id);
 ```
 
-`canView`/`canManage` follow `commerce.customer.users.view`/`.manage`.
+`canView`/`canManage` follow `commerce.users.view`/`.manage`.
 
 ### Accepting an invitation
 

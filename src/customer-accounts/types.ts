@@ -50,21 +50,31 @@ export interface CustomerAccountContext {
 export type CustomerPermissionRequirement = string | ReadonlyArray<string>;
 
 /** A self-service customer account (`POST account/customers`). */
+/** `POST account/customers`: a self-service customer the user owns (when the channel allows it). */
 export interface CreateCustomerAccountInput {
-  readonly name: string;
-  readonly type?: "company" | "person" | string | undefined;
-  readonly [field: string]: unknown;
+  /** The company name; required for a business. */
+  readonly name?: string | undefined;
+  /** `business` (default) or `private`. */
+  readonly type?: "business" | "private" | undefined;
 }
 
+/** `POST commerce/customers/{customer}/invitations`. */
 export interface CreateCustomerInvitationInput {
   readonly email: string;
-  readonly roleId?: number | null | undefined;
-  readonly [field: string]: unknown;
+  /** A role the channel offers (`roles` of `useCustomerTeam()`). */
+  readonly roleId: number;
+  /**
+   * The storefront's page for the invitation, on one of the channel's domains; `{token}` becomes the invitation's
+   * token (`https://shop.example.com/invitations/{token}`).
+   */
+  readonly acceptUrl: string;
+  /** The email's language; the request's by default. */
+  readonly language?: string | undefined;
 }
 
 export interface UpdateCustomerMemberRoleInput {
   readonly userId: number;
-  readonly roleId: number | null;
+  readonly roleId: number;
 }
 
 export type CustomerAccountMutation =

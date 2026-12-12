@@ -1,6 +1,6 @@
 "use client";
 
-import type { Account, MfaMethod, MfaSetup, RecoveryCodes, SignInActivity, UpdateAccountInput } from "@ominity/api-typescript/channel";
+import type { Account, MfaMethod, RecoveryCode, SignInActivity, UpdateAccountInput } from "@ominity/api-typescript/channel";
 import { useCallback, useState } from "react";
 
 import type { OminityActionError } from "../actions/client.js";
@@ -67,31 +67,40 @@ export function useUser() {
       auth.setUser(user);
       return user;
     }),
-    /** Changes the password; needs the current one. */
-    changePassword: (input: { readonly currentPassword: string; readonly password: string }): Promise<void> => run(async () => {
+    /**
+     * Changes the password and signs out the user's other sessions. Needs the current password when the account has
+     * one; an account without one (it signed up with codes or passkeys) needs a sign-in of the last 10 minutes.
+     */
+    changePassword: (input: { readonly currentPassword?: string | undefined; readonly password: string }): Promise<void> => run(async () => {
       await sdk.account.changePassword({ ...input }, NO_RETRIES);
     }),
     /** Whether the user's phone number is verified (`user.phoneVerifiedAt`). */
     phoneVerified: Boolean(auth.user?.phone && auth.user?.phoneVerifiedAt),
-    /** Texts a code to the user's phone number. */
-    sendPhoneCode: (): Promise<void> => run(async () => {
-      await sdk.account.sendPhoneVerification(NO_RETRIES);
+    /** Texts a code to the user's phone number; answers when the code expires. */
+    sendPhoneCode: (): Promise<{ readonly expiresAt: string }> => run(async () => {
+      const sent = await sdk.account.sendPhoneVerification(NO_RETRIES);
+      return { expiresAt: sent.expiresAt };
     }),
-    /** Confirms the texted code: the phone number is verified and the signed-in user is updated. */
+    /** Confirms the texted code: the phone number is verified and the signed-in user is reloaded. */
     verifyPhone: (code: string): Promise<Account> => run(async () => {
-      const user = await sdk.account.verifyPhone({ code }, NO_RETRIES);
+      await sdk.account.verifyPhone({ code }, NO_RETRIES);
+      const user = await sdk.account.get();
       auth.setUser(user);
       return user;
     }),
-    /** The methods the channel offers (`authenticator`, `email`, `sms`, …), each with `enabled` for this user. */
+    /**
+     * The account's two-factor methods (`authenticator`, `email`, `sms`): the ones it has (on, or being set up) and
+     * the ones it can add (`isEnabled: false`).
+     */
     mfaMethods: (mfa.data?.items ?? []) as ReadonlyArray<MfaMethod>,
     mfaLoading: mfa.loading,
     /**
-     * Starts enabling a method. `authenticator` answers `secret` and `qrCode`; `sms` needs `{ phone }` in E.164.
-     * Confirm with a code from the method (`confirmMfa`).
+     * Starts enabling a method: `authenticator` answers `details` (`qrCode`, `uri`, `secret`); `email` and `sms` send a
+     * code (`sms` needs `{ phone }`, international format). Confirm with a code from the method (`confirmMfa`).
+     * Needs a sign-in of the last 10 minutes (else `account.reauthentication_required`).
      */
-    enableMfa: (method: string, input: Readonly<Record<string, unknown>> = {}): Promise<MfaSetup> => withMfaRefresh(() =>
-      sdk.account.mfaMethods.enable(method, { ...input }, NO_RETRIES)),
+    enableMfa: (method: string, input: { readonly phone?: string | undefined } = {}): Promise<MfaMethod> => withMfaRefresh(() =>
+      sdk.account.mfaMethods.enable(method, input.phone ? { phone: input.phone } : {}, NO_RETRIES)),
     /** Confirms a method being enabled with a code from it. */
     confirmMfa: (method: string, code: string): Promise<MfaMethod> => withMfaRefresh(() =>
       sdk.account.mfaMethods.confirm(method, { code }, NO_RETRIES)),
@@ -99,10 +108,11 @@ export function useUser() {
     disableMfa: (method: string): Promise<void> => withMfaRefresh(async () => {
       await sdk.account.mfaMethods.disable(method, NO_RETRIES);
     }),
-    /** How many recovery codes are left (the codes themselves are only shown when generated). */
-    recoveryCodes: (): Promise<RecoveryCodes> => run(() => sdk.account.recoveryCodes()),
-    /** Replaces the recovery codes and returns the new ones in full (the only time they are). */
-    regenerateRecoveryCodes: (): Promise<RecoveryCodes> => run(() => sdk.account.regenerateRecoveryCodes(NO_RETRIES)),
+    /** The recovery codes, masked (only their last two characters); used ones have `usedAt`. */
+    recoveryCodes: (): Promise<ReadonlyArray<RecoveryCode>> => run(async () => (await sdk.account.recoveryCodes()).items),
+    /** Replaces the recovery codes and returns the new ones in full (the only time they are). Needs a recent sign-in. */
+    regenerateRecoveryCodes: (): Promise<ReadonlyArray<RecoveryCode>> => run(async () =>
+      (await sdk.account.regenerateRecoveryCodes(NO_RETRIES))._embedded.user_recovery_codes),
     refreshMfa: mfa.refresh,
   };
 }

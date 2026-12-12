@@ -287,7 +287,7 @@ test("customer actions run for a customer the user belongs to, with the customer
   const manage = createOminityCustomerAction({
     config: { config: testConfig },
     method: "GET",
-    permission: "commerce.customer.users.manage",
+    permission: "commerce.users.manage",
     execute: async () => ({ ok: true }),
   });
   assert.equal((await manage(request(42))).status, 403, "missing permission");
