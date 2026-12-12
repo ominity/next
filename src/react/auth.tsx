@@ -53,8 +53,8 @@ export interface OminityAuthContextValue {
   /** Confirms the email from a verification link (`token`, `email` from its query). */
   confirmEmailVerification(input: { readonly token: string; readonly email?: string | undefined }): Promise<OminityAuthState>;
   /**
-   * Emails a sign-in code (and a link to `redirectUrl` with `?email=&code=`, if given). Called straight on the
-   * Channel API with the publishable key.
+   * Emails a sign-in code (and, with `redirectUrl`, a link to it carrying `#email=&code=` in the fragment; see
+   * `readEmailCodeLink`). Called straight on the Channel API with the publishable key.
    */
   sendEmailCode(email: string, options?: { readonly redirectUrl?: string | undefined }): Promise<{ readonly expiresAt: string; readonly resendAvailableAt: string }>;
   verifyEmailCode(input: { readonly email: string; readonly code: string }): Promise<OminityAuthState>;
