@@ -154,7 +154,7 @@ export interface PhoneFieldValue {
 }
 
 export interface FileFieldValue {
-  /** The storage key of `POST forms/{form}/uploads` once uploaded; empty before. */
+  /** The storage key of `POST extensions/forms/{form}/uploads` once uploaded; empty before. */
   key: string;
   url: string;
   filename: string;

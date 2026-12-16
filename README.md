@@ -352,8 +352,8 @@ This lets starter projects consume `next-intl` via `@ominity/next` without addin
 ## Forms
 
 `@ominity/next/forms` renders Ominity forms and submits them straight to the Channel API
-(`POST forms/{form}/submissions`; reCAPTCHA is checked by Ominity). File fields upload through
-`POST forms/{form}/uploads` and the presigned URL it answers, at submit.
+(`POST extensions/forms/{form}/submissions`; reCAPTCHA is checked by Ominity). File fields upload through
+`POST extensions/forms/{form}/uploads` and the presigned URL it answers, at submit.
 
 ```tsx
 "use client";

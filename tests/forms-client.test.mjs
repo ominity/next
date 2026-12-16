@@ -13,13 +13,13 @@ const fixture = JSON.parse(await readFile(path.join(__dirname, "fixtures", "form
 const config = { url: testConfig.url, publishableKey: testConfig.publishableKey };
 
 test("createFormsClient reads a form with its fields from the Channel API with the publishable key", async (t) => {
-  const api = fakeChannelApi({ "GET forms/101": () => hal(fixture) });
+  const api = fakeChannelApi({ "GET extensions/forms/101": () => hal(fixture) });
   t.after(api.restore);
 
   const form = await createFormsClient({ config }).getFormById({ formId: 101, locale: "nl-BE", preview: "prv_abc" });
   assert.equal(form.id, 101);
   const [call] = api.calls;
-  assert.ok(call.url.href.startsWith(`${API}/forms/101`));
+  assert.ok(call.url.href.startsWith(`${API}/extensions/forms/101`));
   assert.equal(call.url.searchParams.get("include"), "fields");
   assert.equal(call.headers.get("ominity-key"), "pk_test_123");
   assert.equal(call.headers.get("authorization"), null);
@@ -35,7 +35,7 @@ test("createFormsClient answers null for a form that does not exist", async (t) 
 
 test("submissions go straight to the Channel API; validation errors keep the API's field messages", async (t) => {
   const api = fakeChannelApi({
-    "POST forms/101/submissions": (call) => call.body.data.email
+    "POST extensions/forms/101/submissions": (call) => call.body.data.email
       ? hal({ resource: "form_submission", id: 9 }, 201)
       : problem(422, "validation_failed", "Validation failed", { errors: { email: ["The email field is required."] } }),
   });
@@ -54,7 +54,7 @@ test("submissions go straight to the Channel API; validation errors keep the API
 
 test("file uploads ask for a presigned upload, put the file there and keep the storage key", async (t) => {
   const api = fakeChannelApi({
-    "POST forms/101/uploads": () => hal({
+    "POST extensions/forms/101/uploads": () => hal({
       key: "forms/tmp/101/01jf3q7r.pdf",
       url: "https://uploads.test/bucket/file?sig=1",
       method: "PUT",

@@ -28,7 +28,7 @@ This version is built against local checkouts of `@ominity/api-typescript` 2.0 a
   payments, issuers and shipping methods come from the Channel API.
 - Customer accounts, teams, orders, invoices, payments, mandates, subscriptions and addresses use the Channel API's
   account and customer routes with `Ominity-Customer`.
-- Forms submit to `forms/{form}/submissions` and upload files through `forms/{form}/uploads` (`mimeType`; the
+- Forms submit to `extensions/forms/{form}/submissions` and upload files through `extensions/forms/{form}/uploads` (`mimeType`; the
   field's answer keeps the upload's storage `key`). A form's fields are in `_embedded.formFields` (was
   `_embedded.form_fields`).
 - Payment method and issuer ids are numbers; team invitations need an `acceptUrl`; `CUSTOMER_PERMISSIONS` use the
@@ -36,6 +36,7 @@ This version is built against local checkouts of `@ominity/api-typescript` 2.0 a
 - Tracking posts `tracking/events` from the browser (`event`, `timestamp`, `visitorId`, `metadata`).
 - Storefront previews use `prv_…` tokens, verified by `GET preview` and sent as `Ominity-Preview`.
 - All models are those of `@ominity/api-typescript/channel`.
+- Extension endpoints are called under `/extensions/` (for example `/api/channel/v1/extensions/bookings/...`).
 
 ### Added
 

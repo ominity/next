@@ -51,9 +51,9 @@ export interface FormsClientOptions {
 
 export interface FormsClient {
   getFormById(input: FormsGetFormByIdInput): Promise<OminityForm | null>;
-  /** `POST forms/{form}/submissions`: the answer, or a `FormsClientError` (with the API's field messages). */
+  /** `POST extensions/forms/{form}/submissions`: the answer, or a `FormsClientError` (with the API's field messages). */
   submit(input: FormsSubmitInput): Promise<unknown>;
-  /** Uploads a file for a file field (`POST forms/{form}/uploads`, then the presigned upload). */
+  /** Uploads a file for a file field (`POST extensions/forms/{form}/uploads`, then the presigned upload). */
   upload(input: FormsUploadInput): Promise<FileFieldValue>;
 }
 
@@ -71,7 +71,7 @@ function mergeNormalizers(input: Partial<FormsResponseNormalizers> | undefined):
 }
 
 /**
- * Uploads a file through the Channel API's presigned upload of a form's file field: `POST forms/{form}/uploads`, then
+ * Uploads a file through the Channel API's presigned upload of a form's file field: `POST extensions/forms/{form}/uploads`, then
  * the signed `PUT`. The answer is the field's value for the submission (`{ key, filename, mimeType, size }`; `url`
  * is the stored file's address without the signature, for display).
  */

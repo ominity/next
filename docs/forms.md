@@ -31,7 +31,7 @@ const forms = createFormsClient({
 const form = await forms.getFormById({ formId: 101, locale: "nl-BE", preview: previewToken });
 ```
 
-`GET forms/{form}?include=fields`; `null` when the form does not exist. Pass `client` instead of `config` to reuse a
+`GET extensions/forms/{form}?include=fields`; `null` when the form does not exist. Pass `client` instead of `config` to reuse a
 `ChannelClient` (the forms module is added when missing).
 
 ## Rendering forms in Client Components
@@ -62,7 +62,7 @@ When your form payload includes a `recaptcha` field with options, `FormRenderer`
 ## Submitting
 
 Inside `OminityProvider` the renderer submits with the provider's public client:
-`POST forms/{form}/submissions` with `{ data, recaptchaToken }`. A filled honeypot field stops the submission in the
+`POST extensions/forms/{form}/submissions` with `{ data, recaptchaToken }`. A filled honeypot field stops the submission in the
 browser; Ominity checks the captcha, sees the visitor's IP and user agent directly, and answers validation errors per field, which the renderer shows.
 
 - `client`: a `ChannelClient` to submit with, outside `OminityProvider`.
@@ -72,7 +72,7 @@ browser; Ominity checks the captcha, sees the visitor's IP and user agent direct
 ### File uploads
 
 A file field keeps the chosen file until submit. The renderer then asks for an upload with
-`POST forms/{form}/uploads` (`{ field, filename, mimeType, size }`), `PUT`s the file to the presigned URL it answers
+`POST extensions/forms/{form}/uploads` (`{ field, filename, mimeType, size }`), `PUT`s the file to the presigned URL it answers
 (with its `headers`), and submits the field as `{ key, url, filename, mimeType, size }` (`key` is the upload's storage
 key). Outside the renderer:
 

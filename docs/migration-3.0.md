@@ -51,7 +51,7 @@ Add `{site}/api/auth/callback` to the storefront client's redirect URIs for host
 | `/api/commerce/*` | gone: the browser calls the Channel API |
 | `/api/customer-accounts/*` | gone: hooks use `account/customers` and `Ominity-Customer` through the proxy |
 | `/api/events` (tracking proxy) | gone: `POST tracking/events` from the browser |
-| `/api/forms/*` | gone: `forms/{form}/submissions` and `forms/{form}/uploads` from the browser |
+| `/api/forms/*` | gone: `extensions/forms/{form}/submissions` and `extensions/forms/{form}/uploads` from the browser |
 | `/api/draft` | `/api/draft?ominityPreview=prv_…` (verified with `GET preview`) |
 
 Route config options that are gone: `sdkGateway`, `commerce`, `customerAccounts`, `tracking`, `forms`,
