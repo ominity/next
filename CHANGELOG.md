@@ -54,7 +54,8 @@ This version is built against local checkouts of `@ominity/api-typescript` 2.0 a
   customer sets on the whole account or one subscription, with a warning and the choice to be notified or to stop
   (`useSpendingLimits`), the prepaid credit balance and its history (`useCredit`, `useCreditEntries`), buying credit
   (`useTopUps`, an order paid like any other) and automatic top-up (`useAutoTopUps`). Where usage-based billing is
-  not installed, these hooks say so instead of failing. Needs `@ominity/api-typescript` with metering support.
+  not installed, these hooks say so instead of failing. `useUsage` also tells which currencies the customer uses
+  (or the channel's default one), so forms only offer those. Needs `@ominity/api-typescript` with metering support.
 
 ### Removed
 

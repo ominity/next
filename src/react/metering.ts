@@ -23,7 +23,7 @@ import {
   useOminityCustomerSdkPaginatedQuery,
   useOminityCustomerSdkQuery,
 } from "../customer-accounts/react.js";
-import type { UseOminitySdkPaginatedQueryOptions } from "../sdk/react.js";
+import { useOminitySdkQuery, type UseOminitySdkPaginatedQueryOptions } from "../sdk/react.js";
 import { useActiveCustomer, useMutations } from "./account-internals.js";
 
 /*
@@ -53,13 +53,37 @@ function availability(query: { readonly error: OminityActionError | null; readon
 /**
  * The active customer's usage overview: each subscription's usage cost so far in its current period with the
  * forecast to the period's end, the totals per currency and the spending limits (`commerce.subscriptions.view`).
+ *
+ * `currencies` are the currencies the customer uses (its subscriptions, credit, spending limits and automatic
+ * top-ups). When it uses none yet, or the overview cannot be read, it is the channel's default currency, so there is
+ * always one to offer in a form.
  */
 export function useUsage() {
   const query = useOminityCustomerSdkQuery<CustomerUsage>(
     (sdk, { customerId, signal }) => sdk.metering.usage(customerId, { signal }),
     { permission: CUSTOMER_PERMISSIONS.subscriptionsView },
   );
-  return { ...availability(query), usage: query.data ?? null, refresh: query.refresh };
+  const state = availability(query);
+  const used = query.data?.currencies ?? [];
+  const accounts = useOminityCustomerAccounts();
+  // Only once the overview answered (or cannot be read), so the channel is asked only when needed.
+  const settled = accounts.ready && accounts.activeCustomerId !== null && state.ready && !state.loading;
+  const channel = useOminitySdkQuery(
+    async (sdk, { signal }) => {
+      const currencies = (await sdk.channel.currencies({ signal })).items;
+      return (currencies.find((currency) => currency.isDefault) ?? currencies[0])?.code ?? null;
+    },
+    { client: "public", enabled: settled && used.length === 0 },
+  );
+  const fallback = channel.data ? [channel.data.toUpperCase()] : [];
+
+  return {
+    ...state,
+    usage: query.data ?? null,
+    /** The currencies the customer uses, sorted; else the channel's default currency (empty until it is known). */
+    currencies: used.length > 0 ? used : fallback,
+    refresh: query.refresh,
+  };
 }
 
 /** What a subscription's usage looks like: the current period and the billed ones, and what its plan gives. */

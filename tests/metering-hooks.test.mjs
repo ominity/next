@@ -33,7 +33,7 @@ const limit = {
 const hal = (key, items) => ({ _embedded: { [key]: items }, count: items.length, _links: {} });
 
 /** A signed-in user acting for customer 42 with the given permissions; `metering: false` is an installation without the module. */
-function routes({ permissions, metering = true }) {
+function routes({ permissions, metering = true, currencies = ["EUR", "USD"] }) {
   const calls = [];
   const state = { limits: [limit] };
   globalThis.fetch = async (input, init = {}) => {
@@ -47,6 +47,9 @@ function routes({ permissions, metering = true }) {
     const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/hal+json" } });
     const notFound = () => json({ status: 404, code: "not_found", title: "Not Found", detail: "Not found" }, 404);
 
+    if (url === "https://ominity.test/api/channel/v1/channel/currencies") {
+      return json(hal("currencies", [{ resource: "currency", code: "usd", isDefault: false }, { resource: "currency", code: "eur", isDefault: true }]));
+    }
     if (url === "/api/auth/me") return json({ status: "authenticated", user, expiresAt: "2030-01-01T00:00:00Z" });
     if (url.startsWith("account/customers")) {
       return json(hal("customers", [{ resource: "customer", id: 42, name: "Northwind Supplies BV", membership: { isOwner: false, permissions } }]));
@@ -62,7 +65,7 @@ function routes({ permissions, metering = true }) {
     const path = url.slice(METERING.length);
     if (path === "/usage") {
       return json({
-        resource: "customerUsage", customerId: 42, asOf: "2026-12-20T10:00:00Z",
+        resource: "customerUsage", customerId: 42, asOf: "2026-12-20T10:00:00Z", currencies,
         subscriptions: [{ subscriptionId: 9, periodId: 1, from: "2026-12-01T00:00:00Z", until: "2027-01-01T00:00:00Z", currency: "EUR", estimatedAmount: "61.20", forecastAmount: "98.00" }],
         totals: [{ currency: "EUR", estimatedAmount: "61.20", forecastAmount: "98.00" }],
         spendingLimits: state.limits,
@@ -131,6 +134,8 @@ test("usage, a subscription's entitlements and the credit balance load for the a
 
   assert.equal(result.current.usage.available, true);
   assert.equal(result.current.usage.usage.totals[0].forecastAmount, "98.00");
+  assert.deepEqual(result.current.usage.currencies, ["EUR", "USD"], "the currencies the customer uses");
+  assert.equal(calls.some((call) => call.url.endsWith("channel/currencies")), false, "the channel is only asked when the customer uses none");
   assert.equal(result.current.subscription.entitlements[0].used, "2500");
   assert.deepEqual(result.current.subscription.grants, []);
   assert.equal(result.current.credit.balances[0].available, "35.00");
@@ -196,6 +201,7 @@ test("without the Metering module the sections report unavailable instead of an 
   assert.equal(result.current.topUps.available, false);
   assert.equal(result.current.topUps.error, null);
   assert.equal(result.current.credit.balances.length, 1, "credit is part of every installation");
+  assert.deepEqual(result.current.usage.currencies, ["EUR"], "the channel's default currency");
   await unmount();
 });
 
@@ -206,5 +212,13 @@ test("nothing is loaded without the permission", async () => {
   assert.equal(result.current.topUps.canBuy, false);
   assert.equal(result.current.auto.canManage, false);
   assert.equal(calls.some((call) => call.url.startsWith(METERING)), false);
+  await unmount();
+});
+
+test("a customer that uses no currency yet gets the channel's default currency", async () => {
+  routes({ permissions: everything, currencies: [] });
+  const { result, unmount } = await render(() => useUsage());
+  assert.equal(result.current.available, true);
+  assert.deepEqual(result.current.currencies, ["EUR"]);
   await unmount();
 });

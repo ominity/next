@@ -97,6 +97,7 @@ the period, what their plan gives them, the limits they set on their own spendin
 const { usage, available } = useUsage();
 usage?.totals; // per currency: estimatedAmount (so far) and forecastAmount (expected by the period's end, or null)
 usage?.subscriptions; // each subscription's current period
+const { currencies } = useUsage(); // the currencies the customer uses, else the channel's default one
 
 const subscription = useSubscriptionUsage(subscription.id);
 subscription.usage; // the current period line by line, and the billed periods
@@ -130,6 +131,9 @@ await auto.save({ currency: "EUR", enabled: true, below: "10.00", amount: "50.00
 - Usage, limits and top-ups exist only where Ominity's usage-based billing is installed. Elsewhere these hooks report
   `available: false` (and no error): leave the section out. `isMeteringUnavailable(error)` tells the same of any
   error. Credit is always there.
+- Offer only `currencies` in forms (spending limits, buying credit, automatic top-up): the currencies the customer
+  uses, sorted. A customer that uses none yet (or a user who cannot read the overview) gets the channel's default
+  currency. With one currency, show it as a label instead of a choice.
 - Amounts and quantities are decimal strings (`"61.20"`) with a currency. Format them; do not calculate with them.
 - Usage is an estimate: usage still arriving can change it, and limits are measured every few minutes. Show the
   amount as "so far" and the forecast as "expected by the end of the period".
