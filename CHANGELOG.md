@@ -49,6 +49,12 @@ This version is built against local checkouts of `@ominity/api-typescript` 2.0 a
 - Consent fields in `FormRenderer`: a checkbox that is never ticked in advance; when it is ticked, Ominity subscribes
   the email address to the field's topics.
 - `CmsClient.resolveRoute` (`cms/routes/resolve`).
+- Usage-based billing in the customer account: usage so far this period and what it is expected to cost by the end
+  of the period (`useUsage`, `useSubscriptionUsage`, with what the plan gives and what is left), spending limits the
+  customer sets on the whole account or one subscription, with a warning and the choice to be notified or to stop
+  (`useSpendingLimits`), the prepaid credit balance and its history (`useCredit`, `useCreditEntries`), buying credit
+  (`useTopUps`, an order paid like any other) and automatic top-up (`useAutoTopUps`). Where usage-based billing is
+  not installed, these hooks say so instead of failing. Needs `@ominity/api-typescript` with metering support.
 
 ### Removed
 

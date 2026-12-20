@@ -181,6 +181,7 @@ secret key is used.
 | `useCart`, `useCheckout`, `useWishlist` | see [`docs/commerce.md`](docs/commerce.md) |
 | `useCustomer`, `usePermission`, `Can`, `useCustomerTeam` | customer accounts, permissions and teams, see [`docs/customer-accounts.md`](docs/customer-accounts.md) |
 | `useOrders`, `useInvoices`, `usePayments`, `useMandates`, `useSubscriptions`, `useAddresses` | the active customer's data |
+| `useUsage`, `useSubscriptionUsage`, `useSpendingLimits`, `useCredit`, `useCreditEntries`, `useTopUps`, `useAutoTopUps` | usage so far and expected, spending limits, prepaid credit, see [`docs/customer-accounts.md`](docs/customer-accounts.md#usage-spending-limits-and-credit) |
 | `useOminitySdkQuery`, `useOminitySdkPaginatedQuery`, `useOminitySdkMutation` | any other Channel API call, see [`docs/sdk.md`](docs/sdk.md) |
 
 ## Actions and resource helpers

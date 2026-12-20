@@ -10,6 +10,7 @@ export * from "./customer.js";
 export * from "./cart.js";
 export * from "./checkout.js";
 export * from "./account.js";
+export * from "./metering.js";
 export {
   publicConfigFromEnv,
   useOminityClients,

@@ -8,6 +8,8 @@ hooks read the active account's data through the `/api/ominity/*` proxy with the
 - `useCustomer`, `usePermission`, `<Can>`: the active account and permission checks;
 - `useOrders`, `useInvoices`, `usePayments`, `useMandates`, `useSubscriptions`, `useSubscription`, `useAddresses`: its
   resources;
+- `useUsage`, `useSubscriptionUsage`, `useSpendingLimits`, `useCredit`, `useCreditEntries`, `useTopUps`,
+  `useAutoTopUps`: usage-based billing, see [Usage, spending limits and credit](#usage-spending-limits-and-credit);
 - `useCustomerTeam`: members, invitations and roles.
 
 Everything they return is an `@ominity/api-typescript/channel` model (`Customer`, `Order`, `Invoice`, `Subscription`,
@@ -85,6 +87,59 @@ Changes and cancellations are quoted first; confirming sends the quote's id. `us
 ## Addresses
 
 `useAddresses()`: `addresses`, `create(input)`, `update(id, input)`, `remove(id)`, `refresh()`.
+
+## Usage, spending limits and credit
+
+For customers on usage-based plans: what they used so far this period and what it is expected to cost by the end of
+the period, what their plan gives them, the limits they set on their own spending, and prepaid credit.
+
+```tsx
+const { usage, available } = useUsage();
+usage?.totals; // per currency: estimatedAmount (so far) and forecastAmount (expected by the period's end, or null)
+usage?.subscriptions; // each subscription's current period
+
+const subscription = useSubscriptionUsage(subscription.id);
+subscription.usage; // the current period line by line, and the billed periods
+subscription.entitlements; // per feature: limit, used, remaining, resetsAt
+subscription.grants; // extra quantity on top of the plan
+
+const limits = useSpendingLimits();
+await limits.create({ currency: "EUR", amount: "200.00", warnAt: 80, onReach: "stop" }); // subscriptionId for one subscription
+await limits.update(limit.id, { amount: "300.00" });
+await limits.remove(limit.id);
+
+const credit = useCredit(); // balances: balance, held and available per currency
+const entries = useCreditEntries({ currency: "EUR" }); // the history, newest first
+
+const topUps = useTopUps();
+const topUp = await topUps.buy({ amount: "50.00", currency: "EUR" });
+// topUp.orderId is an order: pay it like any other order, for example on your payment page.
+
+const auto = useAutoTopUps();
+await auto.save({ currency: "EUR", enabled: true, below: "10.00", amount: "50.00", monthlyLimit: "200.00" });
+```
+
+| Hook | Reading needs | Changing needs |
+| --- | --- | --- |
+| `useUsage`, `useSubscriptionUsage` | `commerce.subscriptions.view` | |
+| `useSpendingLimits` | `commerce.invoices.view` | `commerce.payments.manage` (`canManage`) |
+| `useCredit`, `useCreditEntries` | `commerce.invoices.view` | |
+| `useTopUps` | `commerce.invoices.view` | `commerce.orders.place` (`canBuy`) |
+| `useAutoTopUps` | `commerce.mandates.view` | `commerce.mandates.manage` (`canManage`) |
+
+- Usage, limits and top-ups exist only where Ominity's usage-based billing is installed. Elsewhere these hooks report
+  `available: false` (and no error): leave the section out. `isMeteringUnavailable(error)` tells the same of any
+  error. Credit is always there.
+- Amounts and quantities are decimal strings (`"61.20"`) with a currency. Format them; do not calculate with them.
+- Usage is an estimate: usage still arriving can change it, and limits are measured every few minutes. Show the
+  amount as "so far" and the forecast as "expected by the end of the period".
+- A limit with `onReach: "stop"` refuses usage that costs money once it is reached, until the period ends or the
+  limit is raised or removed. `notify` only sends a notification. Setting a limit again for the same subscription (or
+  the whole account) and currency changes it.
+- Automatic top-up charges the customer's mandate; saving it is the customer's consent to these charges.
+
+On the server, `createOminityCustomerAction` hands you the same client: `sdk.metering.*` and
+`sdk.commerce.customers.credit()`.
 
 ## Team and invitations
 

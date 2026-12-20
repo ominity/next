@@ -12,55 +12,17 @@ import type {
   SubscriptionChange,
   SubscriptionChangeQuoteInput,
 } from "@ominity/api-typescript/channel";
-import { useCallback, useState } from "react";
 
-import type { OminityActionError } from "../actions/client.js";
 import { CUSTOMER_PERMISSIONS } from "../customer-accounts/permissions.js";
-import {
-  useOminityCustomerAccounts,
-  useOminityCustomerSdkPaginatedQuery,
-  useOminityCustomerSdkQuery,
-} from "../customer-accounts/react.js";
-import { CustomerAccountsError } from "../customer-accounts/errors.js";
-import { toOminitySdkError } from "../sdk/errors.js";
+import { useOminityCustomerSdkPaginatedQuery, useOminityCustomerSdkQuery } from "../customer-accounts/react.js";
 import type { UseOminitySdkPaginatedQueryOptions } from "../sdk/react.js";
+import { useActiveCustomer, useMutations } from "./account-internals.js";
 
 export interface UseAccountListOptions extends Omit<UseOminitySdkPaginatedQueryOptions, "key" | "client"> {
   /** API sort, e.g. `-createdAt`. */
   readonly sort?: string | undefined;
   readonly include?: string | undefined;
   readonly filter?: Readonly<Record<string, string | number | boolean | null>> | undefined;
-}
-
-/** Runs account mutations with shared `pending` and `error` state. */
-function useMutations() {
-  const [pending, setPending] = useState(0);
-  const [error, setError] = useState<OminityActionError | null>(null);
-  const run = useCallback(async <T,>(action: () => Promise<T>): Promise<T> => {
-    setPending((count) => count + 1);
-    setError(null);
-    try {
-      return await action();
-    } catch (caught) {
-      const failure = toOminitySdkError(caught);
-      setError(failure);
-      throw failure;
-    } finally {
-      setPending((count) => count - 1);
-    }
-  }, []);
-  return { pending: pending > 0, error, run };
-}
-
-/** The active customer's id and its client (`Ominity-Customer`); throws without an active customer. */
-function useActiveCustomer() {
-  const { activeCustomerId, customerClient } = useOminityCustomerAccounts();
-  return useCallback(() => {
-    if (activeCustomerId === null || !customerClient) {
-      throw new CustomerAccountsError("No customer account is active.", 409, "no_active_customer");
-    }
-    return { customerId: activeCustomerId, sdk: customerClient };
-  }, [activeCustomerId, customerClient]);
 }
 
 function listRequest(options: UseAccountListOptions, page: number, limit: number) {
