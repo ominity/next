@@ -244,11 +244,12 @@ export function useAutoTopUps() {
     canManage: accounts.can(CUSTOMER_PERMISSIONS.mandatesManage),
     pending,
     actionError: error,
-    save: (input: SaveAutoTopUpInput): Promise<AutoTopUp> => run(async () => {
+    /** The saved setting; null after turning off one that was never set up (the API answers 204). */
+    save: (input: SaveAutoTopUpInput): Promise<AutoTopUp | null> => run(async () => {
       const { sdk, customerId } = active();
       const saved = await sdk.metering.autoTopUps.save(customerId, input);
       await list.refresh();
-      return saved;
+      return "id" in saved ? saved as AutoTopUp : null;
     }),
   };
 }
